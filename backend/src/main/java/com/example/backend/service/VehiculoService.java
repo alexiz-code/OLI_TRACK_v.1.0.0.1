@@ -92,7 +92,7 @@ public class VehiculoService {
 
     public Mono<VehiculoDTO.Response> cambiarEstado(String id, VehiculoDTO.EstadoRequest request) {
         String estado = request.getEstadoOperativo().trim().toUpperCase();
-        if (!java.util.Set.of("DISPONIBLE", "EN_REPARTO", "PENDIENTE_REVISION", "MANTENIMIENTO", "INACTIVO").contains(estado))
+        if (!java.util.Set.of("DISPONIBLE", "EN_REPARTO", "PENDIENTE_REVISION", "MANTENIMIENTO", "INACTIVO", "BLOQUEADO").contains(estado))
             return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "Estado operativo no válido."));
         return SecurityContextUtils.usuarioActual().flatMap(actual -> autorizado(actual)
                 .then(vehiculoRepository.findById(id).switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Vehículo", id))))

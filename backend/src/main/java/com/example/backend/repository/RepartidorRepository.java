@@ -103,9 +103,18 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             }
             DocumentReference vehicleRef = firestore.collection(Colecciones.VEHICULOS).document(repartidor.getVehiculoId());
             DocumentSnapshot vehicleSnapshot = transaction.get(vehicleRef).get();
-            if (!vehicleSnapshot.exists() || !Boolean.TRUE.equals(vehicleSnapshot.getBoolean("activo"))
-                    || !repartidorId.equals(vehicleSnapshot.getString("repartidorId"))
-                    || !EstadoOperativoVehiculo.permiteAsignacion(vehicleSnapshot.getString("estadoOperativo"))) {
+            String estadoVehiculo = vehicleSnapshot.exists() ? vehicleSnapshot.getString("estadoOperativo") : null;
+            String responsableActual = vehicleSnapshot.exists() ? vehicleSnapshot.getString("repartidorId") : null;
+            boolean vehiculoActivo = vehicleSnapshot.exists() && Boolean.TRUE.equals(vehicleSnapshot.getBoolean("activo"));
+            String codigoRechazo = !vehicleSnapshot.exists() ? "VEHICULO_INEXISTENTE"
+                    : !vehiculoActivo ? "VEHICULO_INACTIVO"
+                    : !repartidorId.equals(responsableActual) ? "SIN_CONDUCTOR_ASIGNADO"
+                    : EstadoOperativoVehiculo.codigoRechazo(estadoVehiculo);
+            if (!"OK".equals(codigoRechazo)) {
+                org.slf4j.LoggerFactory.getLogger(RepartidorRepository.class).warn(
+                        "Elegibilidad rechazada codigo={} repartidorId={} vehiculoId={} estadoVehiculo={} activo={} responsableCoincide={}",
+                        codigoRechazo, repartidorId, repartidor.getVehiculoId(), estadoVehiculo,
+                        vehiculoActivo, repartidorId.equals(responsableActual));
                 throw new IllegalStateException("El vehiculo asignado no esta disponible para nuevos pedidos.");
             }
             long nuevoOrden = Math.addExact(ultimaSecuencia, 1L);

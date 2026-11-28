@@ -8,6 +8,7 @@ import com.example.backend.exception.RecursoNoEncontradoException;
 import com.example.backend.model.Producto;
 import com.example.backend.model.Repartidor;
 import com.example.backend.model.Vehiculo;
+import com.example.backend.model.EstadoOperativoVehiculo;
 import com.example.backend.model.Ubicacion;
 import com.example.backend.model.VentaLibre;
 import com.example.backend.repository.ProductoRepository;
@@ -70,7 +71,7 @@ public class VentaLibreService {
                                                      Vehiculo vehiculo,
                                                      Producto producto,
                                                      VentaLibreDTO.CrearRequest request) {
-        if (!vehiculo.isActivo() || !"DISPONIBLE".equals(vehiculo.getEstadoOperativo())) {
+        if (!vehiculo.isActivo() || !EstadoOperativoVehiculo.permiteAsignacion(vehiculo.getEstadoOperativo())) {
             return Mono.error(new OperacionInvalidaException("El vehiculo esta inactivo, en revision o en mantenimiento y no puede vender."));
         }
         if (!producto.isActivo()) {
