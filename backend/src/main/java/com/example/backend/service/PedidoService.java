@@ -312,8 +312,12 @@ public class PedidoService {
                                         .onErrorResume(error -> {
                                             log.warn("La asignación automática del pedido {} quedó pendiente", guardado.getId(), error);
                                             return registrarFalloAsignacion(guardado.getId(), error)
-                                                    .then(pedidoRepository.findById(guardado.getId())
-                                                            .flatMap(this::enriquecer))
+                                                    .onErrorResume(registroError -> {
+                                                        log.error("No se pudo persistir el reintento del pedido {}; el pedido permanece guardado",
+                                                                guardado.getId(), registroError);
+                                                        return Mono.empty();
+                                                    })
+                                                    .then(pedidoRepository.findById(guardado.getId()).flatMap(this::enriquecer))
                                                     .switchIfEmpty(Mono.just(response));
                                         })))
                         .onErrorResume(error -> limpiarPedidoFallido(pedido.getId(), error)));
@@ -384,10 +388,13 @@ public class PedidoService {
     }
 
     private Mono<PedidoDTO.Response> limpiarPedidoFallido(String pedidoId, Throwable error) {
-        return detallePedidoRepository.deleteByPedidoId(pedidoId)
-                .onErrorResume(limpiezaError -> Mono.empty())
-                .then(pedidoRepository.deleteById(pedidoId).onErrorResume(limpiezaError -> Mono.empty()))
-                .then(Mono.error(error));
+        // Preserve any order that reached Firestore so the persistent retry scheduler can recover it.
+        return pedidoRepository.findById(pedidoId)
+                .flatMap(guardado -> Mono.<PedidoDTO.Response>error(error))
+                .switchIfEmpty(Mono.defer(() -> detallePedidoRepository.deleteByPedidoId(pedidoId)
+                        .onErrorResume(limpiezaError -> Mono.empty())
+                        .then(pedidoRepository.deleteById(pedidoId).onErrorResume(limpiezaError -> Mono.empty()))
+                        .then(Mono.error(error))));
     }
 
     // =====================================================================

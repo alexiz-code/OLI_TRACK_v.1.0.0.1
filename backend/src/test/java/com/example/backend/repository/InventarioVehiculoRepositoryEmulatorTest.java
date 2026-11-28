@@ -112,7 +112,9 @@ class InventarioVehiculoRepositoryEmulatorTest {
         firestore.collection(Colecciones.INVENTARIO_VEHICULOS).document(id).set(Map.of(
                 "vehiculoId", vehicle, "repartidorId", "driver-" + suffix,
                 "productoId", product, "cargado", loaded, "reservado", 0,
-                "vendido", 0, "entregado", 0, "devuelto", 0)).get();
+                "vendido", 0, "entregado", 0, "devuelto", 0,
+                // Legacy derived field: ignored on read; the Java model recomputes the value.
+                "disponible", 999)).get();
     }
 
     private InventarioVehiculo leerStock(String id) throws Exception {
