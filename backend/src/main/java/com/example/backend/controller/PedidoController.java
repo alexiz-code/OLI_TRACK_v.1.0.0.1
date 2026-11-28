@@ -125,6 +125,12 @@ public class PedidoController {
         return pedidoService.alertas();
     }
 
+    @GetMapping("/{id}/asignacion")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR')")
+    public Mono<PedidoDTO.AsignacionDiagnosticoResponse> diagnosticoAsignacion(@PathVariable String id) {
+        return pedidoService.diagnosticoAsignacion(id);
+    }
+
     /**
      * Lista los pedidos del cliente autenticado.
      */

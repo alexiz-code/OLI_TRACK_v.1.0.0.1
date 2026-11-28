@@ -6,6 +6,7 @@ import com.example.backend.model.MovimientoInventarioVehiculo;
 import com.example.backend.model.Kardex;
 import com.example.backend.model.TipoMovimiento;
 import com.example.backend.model.TipoMovimientoVehiculo;
+import com.example.backend.exception.AsignacionPendienteException;
 import com.example.backend.util.Colecciones;
 import com.example.backend.util.ReactiveFirebase;
 import com.google.cloud.firestore.DocumentReference;
@@ -52,6 +53,7 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             }
             java.util.List<java.util.Map.Entry<String, Integer>> entradas =
                     new java.util.ArrayList<>(cantidades.entrySet());
+            java.util.Map<String, InventarioVehiculo> stocks = new java.util.LinkedHashMap<>();
             for (java.util.Map.Entry<String, Integer> entrada : entradas) {
                 if (entrada.getValue() == null || entrada.getValue() <= 0) {
                     throw new IllegalArgumentException("La cantidad reservada debe ser mayor que cero.");
@@ -59,16 +61,24 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 DocumentReference stockRef = collection().document(vehiculoId + "_" + entrada.getKey());
                 DocumentSnapshot stockSnapshot = transaction.get(stockRef).get();
                 if (!stockSnapshot.exists()) {
-                    throw new IllegalStateException("El vehículo no tiene stock de un producto solicitado.");
+                    throw new AsignacionPendienteException("SIN_STOCK", "SIN_STOCK productoId=" + entrada.getKey()
+                            + " cantidadSolicitada=" + entrada.getValue() + " documentoInventario=ausente");
                 }
                 InventarioVehiculo stock = stockSnapshot.toObject(InventarioVehiculo.class);
                 if (stock == null || stock.getDisponible() < entrada.getValue()) {
-                    throw new IllegalStateException("Stock insuficiente en el vehículo para el pedido.");
+                    int fisico = stock == null ? 0 : stock.getCargado() - stock.getVendido()
+                            - stock.getEntregado() + stock.getDevuelto();
+                    int reservado = stock == null ? 0 : stock.getReservado();
+                    int disponible = stock == null ? 0 : stock.getDisponible();
+                    throw new AsignacionPendienteException("SIN_STOCK", "SIN_STOCK productoId=" + entrada.getKey()
+                            + " solicitado=" + entrada.getValue() + " fisico=" + fisico
+                            + " reservado=" + reservado + " disponible=" + disponible);
                 }
+                stocks.put(entrada.getKey(), stock);
             }
             for (java.util.Map.Entry<String, Integer> entrada : entradas) {
                 DocumentReference stockRef = collection().document(vehiculoId + "_" + entrada.getKey());
-                InventarioVehiculo stock = transaction.get(stockRef).get().toObject(InventarioVehiculo.class);
+                InventarioVehiculo stock = stocks.get(entrada.getKey());
                 stock.setReservado(stock.getReservado() + entrada.getValue());
                 stock.setRepartidorId(repartidorId);
                 stock.setActualizadoEn(new Date());

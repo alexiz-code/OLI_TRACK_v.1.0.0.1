@@ -1,6 +1,7 @@
 package com.example.backend.model;
 
 import com.google.cloud.firestore.annotation.DocumentId;
+import com.google.cloud.firestore.annotation.Exclude;
 import com.google.cloud.firestore.annotation.ServerTimestamp;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -26,6 +27,7 @@ public class InventarioVehiculo implements EntidadFirestore {
     @ServerTimestamp
     private Date actualizadoEn;
 
+    @Exclude
     public int getDisponible() {
         return cargado - reservado - vendido - entregado + devuelto;
     }

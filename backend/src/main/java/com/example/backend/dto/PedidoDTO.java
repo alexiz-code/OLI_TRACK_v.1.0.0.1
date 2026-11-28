@@ -178,4 +178,15 @@ public class PedidoDTO {
         private List<Response> retrasados;
         private List<Response> sinAsignar;
     }
+
+    public record AsignacionDiagnosticoResponse(
+            String pedidoId,
+            String repartidorId,
+            String estado,
+            String codigoMotivo,
+            String detalle,
+            Integer intentos,
+            Date ultimoIntento,
+            Date proximoIntento
+    ) { }
 }

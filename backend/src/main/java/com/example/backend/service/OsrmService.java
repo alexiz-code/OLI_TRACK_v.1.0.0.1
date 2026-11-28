@@ -5,6 +5,7 @@ import com.example.backend.dto.CompararRepartidoresDTO;
 import com.example.backend.dto.RutaDTO;
 import com.example.backend.dto.UbicacionDTO;
 import com.example.backend.exception.ApiException;
+import com.example.backend.exception.OsrmOperationalException;
 import com.example.backend.model.EstadoRepartidor;
 import com.example.backend.model.Repartidor;
 import com.example.backend.model.Ubicacion;
@@ -21,6 +22,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
+import reactor.util.retry.Retry;
 import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
@@ -29,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -201,6 +204,8 @@ public class OsrmService {
     }
 
     private Mono<JsonNode> get(String path) {
+        String endpoint = path.startsWith("/table/") ? "table" : "route";
+        long startedAt = System.nanoTime();
         WebClient.RequestHeadersSpec<?> request = webClient.get().uri(path);
         Mono<JsonNode> response;
         if (idTokenCredentials == null) {
@@ -214,14 +219,38 @@ public class OsrmService {
                     .flatMap(token -> enviar(request.headers(headers -> headers.setBearerAuth(token))));
         }
 
+        long intentoTimeoutMs = properties.getConnectTimeoutMs() + properties.getResponseTimeoutMs() + 100L;
         return response
-                .timeout(Duration.ofMillis(properties.getTimeoutMs()))
+                .timeout(Duration.ofMillis(intentoTimeoutMs))
                 .onErrorMap(TimeoutException.class, error ->
-                        new ApiException(HttpStatus.GATEWAY_TIMEOUT, "OSRM tardó demasiado en responder."))
+                        new OsrmOperationalException("OSRM_TIMEOUT", HttpStatus.GATEWAY_TIMEOUT,
+                                "OSRM excedió el tiempo total permitido.", true))
                 .onErrorMap(error -> !(error instanceof ApiException), error -> {
-                    log.warn("No se pudo completar una solicitud al motor OSRM.", error);
-                    return new ApiException(HttpStatus.BAD_GATEWAY, "El motor OSRM no está disponible.");
-                });
+                    String className = error.getClass().getSimpleName();
+                    String code = className.contains("Connect") ? "OSRM_CONNECT_TIMEOUT"
+                            : className.contains("ReadTimeout") ? "OSRM_RESPONSE_TIMEOUT"
+                            : "OSRM_NO_DISPONIBLE";
+                    log.warn("Falló OSRM endpoint={} causa={}", endpoint, code, error);
+                    return new OsrmOperationalException(code, HttpStatus.BAD_GATEWAY,
+                            "El motor OSRM no está disponible temporalmente.", true);
+                })
+                .retryWhen(Retry.backoff(properties.getRetries(), Duration.ofMillis(properties.getRetryBackoffMs()))
+                        .filter(error -> error instanceof OsrmOperationalException operational
+                                && operational.isRetryable())
+                        .doBeforeRetry(signal -> log.warn("Reintentando OSRM endpoint={} causa={} intento={}",
+                                endpoint, codigoFallo(signal.failure()), signal.totalRetries() + 1)))
+                .onErrorMap(reactor.core.Exceptions::isRetryExhausted,
+                        error -> error.getCause() == null ? error : error.getCause())
+                .timeout(Duration.ofMillis(properties.getTimeoutMs()))
+                .onErrorMap(TimeoutException.class, error -> new OsrmOperationalException(
+                        "OSRM_TOTAL_TIMEOUT", HttpStatus.GATEWAY_TIMEOUT,
+                        "OSRM excedió el tiempo total permitido para los reintentos.", true))
+                .doFinally(signal -> log.info("OSRM endpoint={} resultado={} latenciaMs={}", endpoint, signal,
+                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)));
+    }
+
+    private String codigoFallo(Throwable error) {
+        return error instanceof OsrmOperationalException operational ? operational.getCode() : "OSRM_NO_DISPONIBLE";
     }
 
     private Mono<JsonNode> enviar(WebClient.RequestHeadersSpec<?> request) {
@@ -229,10 +258,16 @@ public class OsrmService {
                 .onStatus(HttpStatusCode::isError, response -> {
                     int status = response.statusCode().value();
                     log.warn("OSRM rechazó la solicitud con HTTP {}.", status);
-                    return Mono.error(new ApiException(
-                            HttpStatus.BAD_GATEWAY,
-                            "El motor OSRM rechazó la solicitud."
-                    ));
+                    if (response.statusCode().is5xxServerError() || status == 429) {
+                        return Mono.error(new OsrmOperationalException("OSRM_NO_DISPONIBLE",
+                                HttpStatus.BAD_GATEWAY, "OSRM no está disponible temporalmente.", true));
+                    }
+                    if (status == 401 || status == 403) {
+                        return Mono.error(new OsrmOperationalException("OSRM_AUTH_ERROR",
+                                HttpStatus.BAD_GATEWAY, "OSRM rechazó la autenticación del servicio.", false));
+                    }
+                    return Mono.error(new ApiException(HttpStatus.BAD_GATEWAY,
+                            "El motor OSRM rechazó la solicitud (HTTP " + status + ")."));
                 })
                 .bodyToMono(JsonNode.class)
                 .switchIfEmpty(Mono.error(new ApiException(

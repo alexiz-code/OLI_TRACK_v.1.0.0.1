@@ -7,6 +7,7 @@ import com.example.backend.dto.PedidoDTO;
 import com.example.backend.dto.UbicacionDTO;
 import com.example.backend.exception.ApiException;
 import com.example.backend.exception.AsignacionPendienteException;
+import com.example.backend.exception.OsrmOperationalException;
 import com.example.backend.exception.OperacionInvalidaException;
 import com.example.backend.exception.RecursoNoEncontradoException;
 import com.example.backend.config.FirebaseProperties;
@@ -325,13 +326,21 @@ public class PedidoService {
                     long demoraSegundos = Math.min(300L, 30L * (1L << Math.min(intentos - 1, 4)));
                     String codigo = error instanceof AsignacionPendienteException pendiente
                             ? pendiente.getCodigo()
+                            : error instanceof OsrmOperationalException osrm ? osrm.getCode()
                             : "ERROR_DE_ASIGNACION";
-                    pedido.setEstadoAsignacion("EN_ESPERA");
+                    boolean requiereIntervencion = "OSRM_AUTH_ERROR".equals(codigo);
+                    pedido.setEstadoAsignacion(requiereIntervencion ? "REQUIERE_REVISION" : "OSRM_TIMEOUT".equals(codigo)
+                            || "OSRM_CONNECT_TIMEOUT".equals(codigo)
+                            || "OSRM_RESPONSE_TIMEOUT".equals(codigo)
+                            || "OSRM_TOTAL_TIMEOUT".equals(codigo)
+                            || "OSRM_NO_DISPONIBLE".equals(codigo)
+                            ? "ESPERANDO_RUTA" : "EN_ESPERA");
                     pedido.setCodigoMotivoAsignacion(codigo);
                     pedido.setDetalleMotivoAsignacion(error.getMessage());
                     pedido.setIntentosAsignacion(intentos);
                     pedido.setUltimoIntentoAsignacion(new Date());
-                    pedido.setProximoIntentoAsignacion(new Date(System.currentTimeMillis() + demoraSegundos * 1000));
+                    pedido.setProximoIntentoAsignacion(requiereIntervencion ? null
+                            : new Date(System.currentTimeMillis() + demoraSegundos * 1000));
                     return pedidoRepository.save(pedido).then();
                 });
     }
@@ -399,6 +408,14 @@ public class PedidoService {
     // =====================================================================
     // Lecturas
     // =====================================================================
+
+    public Mono<PedidoDTO.AsignacionDiagnosticoResponse> diagnosticoAsignacion(String id) {
+        return buscar(id).map(pedido -> new PedidoDTO.AsignacionDiagnosticoResponse(
+                pedido.getId(), pedido.getRepartidorId(), pedido.getEstadoAsignacion(),
+                pedido.getCodigoMotivoAsignacion(), pedido.getDetalleMotivoAsignacion(),
+                pedido.getIntentosAsignacion(), pedido.getUltimoIntentoAsignacion(),
+                pedido.getProximoIntentoAsignacion()));
+    }
 
     public Mono<PedidoDTO.Response> obtenerPorId(String id, String uid, Rol rol) {
         return buscar(id)
@@ -684,6 +701,8 @@ public class PedidoService {
                         return Mono.error(new AsignacionPendienteException(
                                 "GPS_NO_DISPONIBLE", "El pedido no tiene coordenadas válidas para calcular la ruta"));
                     }
+                    java.util.concurrent.atomic.AtomicReference<AsignacionPendienteException> ultimoRechazo =
+                            new java.util.concurrent.atomic.AtomicReference<>();
                     return repartidorService.sincronizarEstados()
                             .thenMany(repartidorRepository.findAll()
                                     .filter(repartidor -> repartidor.getEstado() == EstadoRepartidor.DISPONIBLE
@@ -694,14 +713,28 @@ public class PedidoService {
                             .collectList()
                             .flatMapMany(disponibles -> ordenarCandidatosPorEta(disponibles, destino))
                             .concatMap(repartidor -> asignarRepartidor(pedidoId, repartidor.getId(), false)
+                                    .doOnError(error -> log.warn(
+                                            "Candidato rechazado pedidoId={} repartidorId={} vehiculoId={} estado={} gpsValido={} motivo={}",
+                                            pedidoId, repartidor.getId(), repartidor.getVehiculoId(), repartidor.getEstado(),
+                                            coordenadasValidas(repartidor.getUbicacionActual()), error.getMessage()))
                                     .onErrorResume(OperacionInvalidaException.class, error ->
                                             esCandidatoNoElegible(error)
-                                                    ? Mono.empty()
+                                                    ? guardarRechazoYContinuar(ultimoRechazo, error)
                                                     : Mono.error(error)))
                             .next()
-                            .switchIfEmpty(Mono.error(new AsignacionPendienteException(
-                                    "SIN_REPARTIDORES", "No hay repartidores elegibles con GPS, vehículo, stock y ruta")));
+                            .switchIfEmpty(Mono.defer(() -> {
+                                AsignacionPendienteException rechazo = ultimoRechazo.get();
+                                return Mono.error(rechazo != null ? rechazo : new AsignacionPendienteException(
+                                        "SIN_REPARTIDORES", "No hay repartidores elegibles con GPS, vehículo, stock y ruta"));
+                            }));
                 });
+    }
+
+    private Mono<PedidoDTO.Response> guardarRechazoYContinuar(
+            java.util.concurrent.atomic.AtomicReference<AsignacionPendienteException> ultimoRechazo,
+            OperacionInvalidaException error) {
+        if (error instanceof AsignacionPendienteException pendiente) ultimoRechazo.set(pendiente);
+        return Mono.empty();
     }
 
     /**
@@ -709,6 +742,12 @@ public class PedidoService {
      * o se pone disponible después de que se creó el pedido.
      */
     private boolean esCandidatoNoElegible(OperacionInvalidaException error) {
+        if (error instanceof AsignacionPendienteException pendiente) {
+            return "SIN_STOCK".equals(pendiente.getCodigo())
+                    || "SIN_VEHICULO".equals(pendiente.getCodigo())
+                    || "VEHICULO_NO_DISPONIBLE".equals(pendiente.getCodigo())
+                    || "CONFLICTO_RESERVA".equals(pendiente.getCodigo());
+        }
         if (error.getMessage() == null) return false;
         String normalizado = Normalizer.normalize(error.getMessage().toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
                 .replaceAll("\\p{M}", "");
@@ -720,27 +759,50 @@ public class PedidoService {
     }
     private Flux<Repartidor> ordenarCandidatosPorEta(List<Repartidor> disponibles, Ubicacion destino) {
         if (osrmService == null) {
-            return Flux.fromIterable(disponibles.stream().sorted(Comparator.comparingDouble(repartidor ->
-                    distanciaMetros(destino, repartidor.getUbicacionActual()))).toList());
+            return Flux.error(new AsignacionPendienteException(
+                    "OSRM_NO_DISPONIBLE", "No se puede asignar sin una ruta OSRM válida"));
         }
         UbicacionDTO destinoDto = new UbicacionDTO(destino.getLatitud(), destino.getLongitud());
         return osrmService.compararRepartidores(destinoDto)
-                .flatMapMany(comparacion -> Flux.fromIterable(comparacion.repartidores().stream()
-                                .filter(fila -> fila.duracionMinutos() != null)
-                                .sorted(Comparator.comparing(CompararRepartidoresDTO.ResultadoRepartidorDTO::duracionMinutos))
-                                .map(CompararRepartidoresDTO.ResultadoRepartidorDTO::repartidorId)
-                                .distinct()
-                                .limit(10)
-                                .map(id -> disponibles.stream().filter(repartidor -> id.equals(repartidor.getId())).findFirst().orElse(null))
-                                .filter(java.util.Objects::nonNull).toList())
-                        .flatMap(repartidor -> estimarCumplimientoConCola(repartidor, destinoDto)
-                                .map(minutos -> Map.entry(repartidor, minutos)))
-                        .filter(estimado -> Double.isFinite(estimado.getValue()))
-                        .sort(Map.Entry.comparingByValue())
-                        .map(Map.Entry::getKey));
+                .flatMapMany(comparacion -> {
+            List<CompararRepartidoresDTO.ResultadoRepartidorDTO> conRutaDirecta = comparacion.repartidores().stream()
+                            .filter(fila -> fila.duracionMinutos() != null)
+                            .sorted(Comparator.comparing(CompararRepartidoresDTO.ResultadoRepartidorDTO::duracionMinutos))
+                            .filter(fila -> disponibles.stream()
+                                    .anyMatch(repartidor -> fila.repartidorId().equals(repartidor.getId())))
+                            .distinct()
+                            .limit(10)
+                            .toList();
+                    if (conRutaDirecta.isEmpty()) {
+                        boolean noHayCandidatos = "SIN_REPARTIDORES".equals(comparacion.estado());
+                        return noHayCandidatos ? Flux.empty() : Flux.error(new AsignacionPendienteException(
+                                "OSRM_SIN_COBERTURA", "OSRM no encontró cobertura vial para los repartidores elegibles"));
+                    }
+                    java.util.concurrent.atomic.AtomicReference<OsrmOperationalException> falloTemporal =
+                            new java.util.concurrent.atomic.AtomicReference<>();
+                    return Flux.fromIterable(conRutaDirecta)
+                            .flatMap(fila -> {
+                                Repartidor repartidor = disponibles.stream()
+                                        .filter(item -> fila.repartidorId().equals(item.getId()))
+                                        .findFirst().orElseThrow();
+                                return estimarCumplimientoConCola(repartidor, destinoDto, fila.duracionMinutos())
+                                        .map(minutos -> Map.entry(repartidor, minutos))
+                                        .doOnError(OsrmOperationalException.class, falloTemporal::set)
+                                        .onErrorResume(ApiException.class, error -> error.getStatus() == HttpStatus.NOT_FOUND
+                                                ? Mono.empty() : Mono.error(error));
+                            })
+                            .sort(Map.Entry.comparingByValue())
+                            .map(Map.Entry::getKey)
+                            .switchIfEmpty(Mono.defer(() -> {
+                                OsrmOperationalException transitorio = falloTemporal.get();
+                                return Mono.error(transitorio != null ? transitorio : new AsignacionPendienteException(
+                                        "OSRM_SIN_COBERTURA", "OSRM no encontró una ruta válida para las paradas de los repartidores"));
+                            }));
+                });
     }
 
-    private Mono<Double> estimarCumplimientoConCola(Repartidor repartidor, UbicacionDTO destino) {
+    private Mono<Double> estimarCumplimientoConCola(
+            Repartidor repartidor, UbicacionDTO destino, Double tiempoDirectoMinutos) {
         return pedidoRepository.findByRepartidorId(repartidor.getId())
                 .filter(pedido -> pedido.getEstado() != EstadoPedido.ENTREGADO
                         && pedido.getEstado() != EstadoPedido.CANCELADO)
@@ -753,6 +815,7 @@ public class PedidoService {
                                     .thenComparing(Pedido::getCreadoEn,
                                             Comparator.nullsLast(Comparator.naturalOrder())))
                             .toList();
+                    if (cola.isEmpty()) return Mono.just(tiempoDirectoMinutos);
                     List<UbicacionDTO> paradas = new ArrayList<>();
                     paradas.add(new UbicacionDTO(
                             repartidor.getUbicacionActual().getLatitud(),
@@ -762,8 +825,7 @@ public class PedidoService {
                             .map(ubicacion -> new UbicacionDTO(ubicacion.getLatitud(), ubicacion.getLongitud()))
                             .forEach(paradas::add);
                     paradas.add(destino);
-                    return osrmService.calcularDuracionSecuencial(paradas)
-                            .onErrorReturn(Double.POSITIVE_INFINITY);
+                    return osrmService.calcularDuracionSecuencial(paradas);
                 });
     }
 
@@ -774,6 +836,7 @@ public class PedidoService {
                 .filter(pedido -> pedido.getEstado() == EstadoPedido.PENDIENTE
                         || pedido.getEstado() == EstadoPedido.CONFIRMADO
                         || pedido.getEstado() == EstadoPedido.EN_PREPARACION)
+                .filter(pedido -> !"REQUIERE_REVISION".equals(pedido.getEstadoAsignacion()))
                 .filter(pedido -> pedido.getProximoIntentoAsignacion() == null
                         || !pedido.getProximoIntentoAsignacion().after(ahora))
                 .filter(pedido -> coordenadasValidas(pedido.getUbicacionEntrega()))
@@ -794,17 +857,6 @@ public class PedidoService {
                 && Double.isFinite(ubicacion.getLongitud())
                 && ubicacion.getLatitud() >= -90 && ubicacion.getLatitud() <= 90
                 && ubicacion.getLongitud() >= -180 && ubicacion.getLongitud() <= 180;
-    }
-
-    private double distanciaMetros(Ubicacion origen, Ubicacion destino) {
-        double latitud1 = Math.toRadians(origen.getLatitud());
-        double latitud2 = Math.toRadians(destino.getLatitud());
-        double deltaLatitud = latitud2 - latitud1;
-        double deltaLongitud = Math.toRadians(destino.getLongitud() - origen.getLongitud());
-        double a = Math.sin(deltaLatitud / 2) * Math.sin(deltaLatitud / 2)
-                + Math.cos(latitud1) * Math.cos(latitud2)
-                * Math.sin(deltaLongitud / 2) * Math.sin(deltaLongitud / 2);
-        return 6_371_000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     }
 
     public Mono<PedidoDTO.Response> reasignar(String pedidoId, String nuevoRepartidorId, String comentario) {

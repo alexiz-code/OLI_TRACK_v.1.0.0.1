@@ -3,6 +3,7 @@ package com.example.backend.service;
 import com.example.backend.config.OsrmProperties;
 import com.example.backend.dto.UbicacionDTO;
 import com.example.backend.exception.ApiException;
+import com.example.backend.exception.OsrmOperationalException;
 import com.example.backend.model.EstadoRepartidor;
 import com.example.backend.model.Repartidor;
 import com.example.backend.model.Ubicacion;
@@ -26,6 +27,8 @@ import java.util.Base64;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -129,8 +132,40 @@ class OsrmServiceTest {
                 ))
                 .expectErrorMatches(error -> error instanceof ApiException exception
                         && exception.getStatus() == HttpStatus.BAD_GATEWAY
-                        && "El motor OSRM rechazó la solicitud.".equals(exception.getMessage()))
+                        && "OSRM_AUTH_ERROR".equals(((OsrmOperationalException) exception).getCode())
+                        && !((OsrmOperationalException) exception).isRetryable())
                 .verify();
+    }
+
+    @Test
+    void reintentaUnTimeoutTransitorioYConservaSuCodigo() {
+        AtomicInteger calls = new AtomicInteger();
+        ExchangeFunction exchange = request -> {
+            calls.incrementAndGet();
+            return Mono.delay(Duration.ofMillis(400)).map(ignored -> ClientResponse.create(HttpStatus.OK)
+                    .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                    .body("""
+                            {"code":"Ok","routes":[{"distance":1000,"duration":60,
+                            "geometry":{"coordinates":[[-74.22,-13.16],[-74.21,-13.15]]}}]}
+                            """)
+                    .build());
+        };
+        OsrmProperties properties = new OsrmProperties();
+        properties.setConnectTimeoutMs(100);
+        properties.setResponseTimeoutMs(100);
+        properties.setTimeoutMs(1000);
+        properties.setRetries(1);
+        properties.setRetryBackoffMs(1);
+        OsrmService service = new OsrmService(WebClient.builder().baseUrl("http://localhost:5000")
+                .exchangeFunction(exchange).build(), properties, mock(RepartidorRepository.class), null, null);
+
+        StepVerifier.create(service.calcularRuta(new UbicacionDTO(-13.16, -74.22),
+                        new UbicacionDTO(-13.15, -74.21)))
+                .expectErrorMatches(error -> error instanceof OsrmOperationalException operational
+                        && "OSRM_TIMEOUT".equals(operational.getCode()) && operational.isRetryable())
+                .verify();
+
+        assertEquals(2, calls.get());
     }
 
     @Test

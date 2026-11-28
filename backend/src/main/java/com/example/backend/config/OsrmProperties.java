@@ -15,7 +15,23 @@ public class OsrmProperties {
 
     @Min(100)
     @Max(60000)
-    private long timeoutMs = 5000;
+    private long timeoutMs = 30000;
+
+    @Min(100)
+    @Max(30000)
+    private int connectTimeoutMs = 2000;
+
+    @Min(100)
+    @Max(30000)
+    private long responseTimeoutMs = 8000;
+
+    @Min(0)
+    @Max(3)
+    private int retries = 2;
+
+    @Min(0)
+    @Max(5000)
+    private long retryBackoffMs = 250;
 
     private boolean iamEnabled;
 
@@ -38,6 +54,15 @@ public class OsrmProperties {
     public void setTimeoutMs(long timeoutMs) {
         this.timeoutMs = timeoutMs;
     }
+
+    public int getConnectTimeoutMs() { return connectTimeoutMs; }
+    public void setConnectTimeoutMs(int connectTimeoutMs) { this.connectTimeoutMs = connectTimeoutMs; }
+    public long getResponseTimeoutMs() { return responseTimeoutMs; }
+    public void setResponseTimeoutMs(long responseTimeoutMs) { this.responseTimeoutMs = responseTimeoutMs; }
+    public int getRetries() { return retries; }
+    public void setRetries(int retries) { this.retries = retries; }
+    public long getRetryBackoffMs() { return retryBackoffMs; }
+    public void setRetryBackoffMs(long retryBackoffMs) { this.retryBackoffMs = retryBackoffMs; }
 
     public boolean isIamEnabled() {
         return iamEnabled;
