@@ -3,6 +3,8 @@ package com.example.backend.repository;
 import com.example.backend.model.InventarioVehiculo;
 import com.example.backend.model.MovimientoInventarioVehiculo;
 import com.example.backend.model.TipoMovimientoVehiculo;
+import com.example.backend.model.Kardex;
+import com.example.backend.model.TipoMovimiento;
 import com.example.backend.model.VentaLibre;
 import com.example.backend.util.Colecciones;
 import com.example.backend.util.ReactiveFirebase;
@@ -41,11 +43,23 @@ public class VentaLibreRepository extends FirestoreRepository<VentaLibre> {
             DocumentSnapshot operacion = transaction.get(operacionRef).get();
             if (operacion.exists()) {
                 DocumentSnapshot ventaExistente = transaction.get(ventaRef).get();
-                return ventaExistente.exists()
-                        ? ventaExistente.toObject(VentaLibre.class)
-                        : venta;
+                if (!ventaExistente.exists()) {
+                    throw new IllegalStateException("La operación de venta ya existe, pero falta su comprobante.");
+                }
+                return ventaExistente.toObject(VentaLibre.class);
             }
-            DocumentSnapshot stockSnapshot = transaction.get(stockRef).get();
+            com.google.cloud.firestore.QuerySnapshot inventariosVehiculo = transaction.get(
+                    firestore.collection(Colecciones.INVENTARIO_VEHICULOS).whereEqualTo("vehiculoId", vehiculoId)).get();
+            java.util.List<com.google.cloud.firestore.QueryDocumentSnapshot> coincidencias = inventariosVehiculo
+                    .getDocuments().stream()
+                    .filter(documento -> productoId.equals(documento.getString("productoId")))
+                    .toList();
+            if (coincidencias.size() > 1) {
+                throw new IllegalStateException("Hay inventarios duplicados para el vehículo y producto indicados.");
+            }
+            DocumentSnapshot stockSnapshot = coincidencias.isEmpty()
+                    ? transaction.get(stockRef).get()
+                    : coincidencias.get(0);
             if (!stockSnapshot.exists()) {
                 throw new IllegalStateException("El vehículo no tiene stock registrado para este producto.");
             }
@@ -53,6 +67,12 @@ public class VentaLibreRepository extends FirestoreRepository<VentaLibre> {
             if (stock == null) {
                 throw new IllegalStateException("No se pudo leer el stock del vehículo.");
             }
+            if ((stock.getVehiculoId() != null && !vehiculoId.equals(stock.getVehiculoId()))
+                    || (stock.getProductoId() != null && !productoId.equals(stock.getProductoId()))) {
+                throw new IllegalStateException("El documento de inventario no corresponde al vehículo y producto solicitados.");
+            }
+            stock.setVehiculoId(vehiculoId);
+            stock.setProductoId(productoId);
             int disponible = stock.getDisponible();
             if (cantidad <= 0) {
                 throw new IllegalArgumentException("La cantidad debe ser mayor que cero.");
@@ -67,8 +87,20 @@ public class VentaLibreRepository extends FirestoreRepository<VentaLibre> {
             venta.setEstado("CONFIRMADA");
             stock.setVendido(stock.getVendido() + cantidad);
             stock.setActualizadoEn(new Date());
-            transaction.set(stockRef, stock);
+            DocumentReference stockRealRef = stockSnapshot.getReference();
+            stock.setId(stockSnapshot.getId());
+            transaction.set(stockRealRef, stock);
             transaction.set(ventaRef, venta);
+
+            Kardex kardex = new Kardex();
+            kardex.setId("ventaLibre_" + operacionId);
+            kardex.setProductoId(productoId);
+            kardex.setTipoMovimiento(TipoMovimiento.SALIDA);
+            kardex.setCantidad(cantidad);
+            kardex.setStockAnterior(stock.getStockFisico() + cantidad);
+            kardex.setStockNuevo(stock.getStockFisico());
+            kardex.setMotivo("VENTA LIBRE " + operacionId + " · VEHICULO " + vehiculoId);
+            transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
 
             MovimientoInventarioVehiculo movimiento = new MovimientoInventarioVehiculo();
             movimiento.setId(UUID.randomUUID().toString());

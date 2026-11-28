@@ -186,19 +186,23 @@ public class RepartidorService {
         }
 
         if (estadoCorrecto == repartidor.getEstado()) {
-            return repartidorRepository.sincronizarEstadoVehiculo(repartidor.getId(),
-                            estadoCorrecto == EstadoRepartidor.EN_RUTA ? "EN_REPARTO" : "DISPONIBLE")
+            return sincronizarVehiculo(repartidor, estadoCorrecto)
                     .thenReturn(repartidor);
         }
 
         EstadoRepartidor nuevoEstado = estadoCorrecto;
         return repartidorRepository.actualizarEstado(repartidor.getId(), nuevoEstado)
-                .then(repartidorRepository.sincronizarEstadoVehiculo(repartidor.getId(),
-                        nuevoEstado == EstadoRepartidor.EN_RUTA ? "EN_REPARTO" : "DISPONIBLE"))
+                .then(sincronizarVehiculo(repartidor, nuevoEstado))
                 .then(Mono.fromSupplier(() -> {
                     repartidor.setEstado(nuevoEstado);
                     return repartidor;
                 }));
+    }
+
+    private Mono<Void> sincronizarVehiculo(Repartidor repartidor, EstadoRepartidor estado) {
+        if (!repartidor.isActivo()) return Mono.empty();
+        return repartidorRepository.sincronizarEstadoVehiculo(repartidor.getId(),
+                estado == EstadoRepartidor.EN_RUTA ? "EN_REPARTO" : "DISPONIBLE");
     }
 
     public Mono<RepartidorDTO.Response> actualizar(String id, RepartidorDTO.ActualizarRequest request) {

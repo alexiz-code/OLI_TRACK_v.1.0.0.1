@@ -154,6 +154,9 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             if ("ENTREGADA".equals(estado)) {
                 return null;
             }
+            if (!"RESERVADA".equals(estado)) {
+                throw new IllegalStateException("No existe una reserva activa que pueda convertirse en entrega.");
+            }
             String vehiculoId = operacion.getString("vehiculoId");
             Object cantidadesValor = operacion.get("cantidades");
             if (!(cantidadesValor instanceof java.util.Map<?, ?> cantidades)) {
@@ -169,10 +172,28 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 }
                 InventarioVehiculo stock = stockSnapshot.toObject(InventarioVehiculo.class);
                 stock.setId(stockSnapshot.getId());
-                stock.setReservado(Math.max(0, stock.getReservado() - cantidad));
+                if (cantidad <= 0 || stock.getReservado() < cantidad) {
+                    throw new IllegalStateException("La reserva del pedido no coincide con el stock reservado.");
+                }
+                int fisicoAnterior = stock.getStockFisico();
+                stock.setReservado(stock.getReservado() - cantidad);
                 stock.setEntregado(stock.getEntregado() + cantidad);
                 stock.setActualizadoEn(new Date());
                 stocksEntregar.add(stock);
+                Kardex kardex = new Kardex();
+                kardex.setId("entrega_" + pedidoId + "_" + productoId);
+                kardex.setProductoId(productoId);
+                kardex.setTipoMovimiento(TipoMovimiento.SALIDA);
+                kardex.setCantidad(cantidad);
+                kardex.setStockAnterior(fisicoAnterior);
+                kardex.setStockNuevo(fisicoAnterior - cantidad);
+                kardex.setMotivo("ENTREGA PEDIDO " + pedidoId + " · VEHICULO " + vehiculoId);
+                transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
+                MovimientoInventarioVehiculo movimiento = crearMovimiento(pedidoId + "_entrega_" + productoId,
+                        vehiculoId, operacion.getString("repartidorId"), productoId, cantidad,
+                        "Entrega confirmada del pedido " + pedidoId, null, TipoMovimientoVehiculo.ENTREGA_PEDIDO);
+                transaction.set(firestore.collection(Colecciones.MOVIMIENTOS_INVENTARIO_VEHICULOS)
+                        .document(movimiento.getId()), movimiento);
             }
             for (InventarioVehiculo stock : stocksEntregar) {
                 DocumentReference stockRef = collection().document(stock.getId());

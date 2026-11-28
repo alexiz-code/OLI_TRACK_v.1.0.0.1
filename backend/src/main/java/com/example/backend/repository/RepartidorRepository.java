@@ -4,6 +4,7 @@ import com.example.backend.model.EstadoRepartidor;
 import com.example.backend.model.EstadoOperativoVehiculo;
 import com.example.backend.model.Repartidor;
 import com.example.backend.model.Ubicacion;
+import com.example.backend.util.GpsElegibilidad;
 import com.example.backend.util.Colecciones;
 import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.DocumentReference;
@@ -19,6 +20,8 @@ import reactor.core.publisher.Mono;
 public class RepartidorRepository extends FirestoreRepository<Repartidor> {
     @Value("${app.pedidos.max-entregas-activas-por-repartidor:10}")
     private int maxEntregasActivas;
+    @Value("${app.pedidos.gps-max-age-minutes:10}")
+    private long gpsMaxAgeMinutes = 10;
 
     public RepartidorRepository(Firestore firestore) {
         super(firestore, Colecciones.REPARTIDORES, Repartidor.class);
@@ -56,8 +59,19 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                     || repartidor.getEstado() == EstadoRepartidor.EN_RUTA
                     || permitirDesconectado && repartidor.getEstado() == EstadoRepartidor.DESCONECTADO);
             if (repartidor == null || !repartidor.isActivo() || !estadoAsignable
-                    || repartidor.getVehiculoId() == null || repartidor.getVehiculoId().isBlank()) {
+                    || repartidor.getVehiculoId() == null || repartidor.getVehiculoId().isBlank()
+                    || repartidor.getUsuarioId() == null || repartidor.getUsuarioId().isBlank()) {
                 throw new IllegalStateException("Repartidor no elegible para recibir pedidos.");
+            }
+            if (!permitirDesconectado && !GpsElegibilidad.ubicacionReciente(
+                    repartidor.getUbicacionActual(), gpsMaxAgeMinutes)) {
+                throw new IllegalStateException("La ubicación GPS del repartidor no es válida o está desactualizada.");
+            }
+            DocumentReference usuarioRef = firestore.collection(Colecciones.USUARIOS).document(repartidor.getUsuarioId());
+            DocumentSnapshot usuario = transaction.get(usuarioRef).get();
+            if (!usuario.exists() || !Boolean.TRUE.equals(usuario.getBoolean("activo"))
+                    || !"REPARTIDOR".equals(usuario.getString("rol"))) {
+                throw new IllegalStateException("El usuario del repartidor está desactivado.");
             }
             QuerySnapshot pedidosSnapshot = transaction.get(firestore.collection(Colecciones.PEDIDOS)
                     .whereEqualTo("repartidorId", repartidorId)).get();
@@ -123,6 +137,7 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
 
     /** Sincroniza el estado de ruta sin sobrescribir mantenimiento, inactividad o bloqueo. */
     public Mono<Void> sincronizarEstadoVehiculo(String repartidorId, String estadoObjetivo) {
+        if (estadoObjetivo == null || estadoObjetivo.isBlank()) return Mono.empty();
         DocumentReference driverRef = collection().document(repartidorId);
         return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
             DocumentSnapshot driver = transaction.get(driverRef).get();

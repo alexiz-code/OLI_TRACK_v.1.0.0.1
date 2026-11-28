@@ -109,6 +109,51 @@ public class InventarioRepository extends FirestoreRepository<Inventario> {
     private record MovimientoPendiente(DocumentReference inventarioRef, String productoId,
                                        int cantidad, int stockAnterior, int stockNuevo) { }
 
+    /** Revierte solo salidas de planta registradas por el flujo anterior de pedidos. */
+    public Mono<Void> reponerReservaPlantaLegada(String pedidoId, Map<String, Integer> cantidades) {
+        DocumentReference reservaRef = firestore.collection(Colecciones.OPERACIONES_STOCK_PEDIDOS)
+                .document("reserva-" + pedidoId);
+        DocumentReference reposicionRef = firestore.collection(Colecciones.OPERACIONES_STOCK_PEDIDOS)
+                .document("reposicion-" + pedidoId);
+        return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot reserva = transaction.get(reservaRef).get();
+            DocumentSnapshot reposicion = transaction.get(reposicionRef).get();
+            if (!reserva.exists() || !"RESERVA".equals(reserva.getString("tipo")) || reposicion.exists()) return null;
+            List<MovimientoPendiente> movimientos = new ArrayList<>();
+            for (Map.Entry<String, Integer> entrada : cantidades.entrySet()) {
+                if (entrada.getValue() == null || entrada.getValue() <= 0) {
+                    throw new IllegalArgumentException("La cantidad de compensación debe ser positiva.");
+                }
+                QuerySnapshot resultado = transaction.get(collection().whereEqualTo("productoId", entrada.getKey())).get();
+                if (resultado.size() != 1) {
+                    throw new IllegalStateException("Inventario de planta inexistente o duplicado para " + entrada.getKey());
+                }
+                DocumentSnapshot documento = resultado.getDocuments().get(0);
+                Inventario inventario = documento.toObject(Inventario.class);
+                if (inventario == null) throw new IllegalStateException("No se pudo leer el inventario para " + entrada.getKey());
+                int anterior = inventario.getStockActual();
+                movimientos.add(new MovimientoPendiente(documento.getReference(), entrada.getKey(),
+                        entrada.getValue(), anterior, Math.addExact(anterior, entrada.getValue())));
+            }
+            Date ahora = new Date();
+            for (MovimientoPendiente movimiento : movimientos) {
+                transaction.update(movimiento.inventarioRef(), Map.of(
+                        "stockActual", movimiento.stockNuevo(), "actualizadoEn", ahora));
+                Kardex kardex = new Kardex();
+                kardex.setId("reposicion_" + pedidoId + "_" + movimiento.productoId());
+                kardex.setProductoId(movimiento.productoId());
+                kardex.setTipoMovimiento(TipoMovimiento.ENTRADA);
+                kardex.setCantidad(movimiento.cantidad());
+                kardex.setStockAnterior(movimiento.stockAnterior());
+                kardex.setStockNuevo(movimiento.stockNuevo());
+                kardex.setMotivo("COMPENSACION DE RESERVA DE PLANTA LEGADA " + pedidoId);
+                transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
+            }
+            transaction.set(reposicionRef, Map.of("tipo", "REPOSICION_LEGADA", "pedidoId", pedidoId, "creadoEn", ahora));
+            return null;
+        })).then();
+    }
+
     /** Actualiza un movimiento manual sin perder cambios concurrentes sobre el mismo inventario. */
     public Mono<Inventario> aplicarMovimientoManual(String inventarioId, TipoMovimiento tipo,
                                                      int cantidad, String motivo) {

@@ -25,6 +25,7 @@ import com.example.backend.model.Repartidor;
 import com.example.backend.model.Rol;
 import com.example.backend.model.TipoIncidencia;
 import com.example.backend.model.Ubicacion;
+import com.example.backend.util.GpsElegibilidad;
 import com.example.backend.repository.ClienteRepository;
 import com.example.backend.repository.DetallePedidoRepository;
 import com.example.backend.repository.PedidoRepository;
@@ -101,6 +102,8 @@ public class PedidoService {
     private OsrmService osrmService;
 
     private final EntityMapper mapper;
+    @org.springframework.beans.factory.annotation.Value("${app.pedidos.gps-max-age-minutes:10}")
+    private long gpsMaxAgeMinutes = 10;
 
     public PedidoService(PedidoRepository pedidoRepository,
                          DetallePedidoRepository detallePedidoRepository,
@@ -293,10 +296,7 @@ public class PedidoService {
 
         // Se fija el ID antes de reservar para que la reserva y su compensación sean idempotentes.
         pedido.setId(UUID.randomUUID().toString());
-        Map<String, Integer> cantidades = cantidadesPorProducto(lineas);
-        return inventarioService.aplicarMovimientoPedido(
-                        pedido.getId(), cantidades, true, "Reserva automática por pedido")
-                .then(Mono.defer(() -> uidActual()
+        return Mono.defer(() -> uidActual()
                         .flatMap(uid -> {
                             agregarHistorial(pedido, EstadoPedido.PENDIENTE, uid, "Pedido registrado");
                             return pedidoRepository.save(pedido);
@@ -316,7 +316,7 @@ public class PedidoService {
                                                             .flatMap(this::enriquecer))
                                                     .switchIfEmpty(Mono.just(response));
                                         })))
-                        .onErrorResume(error -> limpiarPedidoFallido(pedido.getId(), cantidades, error))));
+                        .onErrorResume(error -> limpiarPedidoFallido(pedido.getId(), error)));
     }
 
     private Mono<Void> registrarFalloAsignacion(String pedidoId, Throwable error) {
@@ -383,25 +383,10 @@ public class PedidoService {
                 .then();
     }
 
-    private Map<String, Integer> cantidadesPorProducto(List<DetallePedidoDTO> lineas) {
-        Map<String, Integer> cantidades = new LinkedHashMap<>();
-        for (DetallePedidoDTO linea : lineas) {
-            cantidades.merge(linea.getProductoId(), linea.getCantidad(), Math::addExact);
-        }
-        return cantidades;
-    }
-
-    private Mono<PedidoDTO.Response> limpiarPedidoFallido(String pedidoId,
-                                                          Map<String, Integer> cantidades,
-                                                          Throwable error) {
+    private Mono<PedidoDTO.Response> limpiarPedidoFallido(String pedidoId, Throwable error) {
         return detallePedidoRepository.deleteByPedidoId(pedidoId)
                 .onErrorResume(limpiezaError -> Mono.empty())
                 .then(pedidoRepository.deleteById(pedidoId).onErrorResume(limpiezaError -> Mono.empty()))
-                .then(inventarioService.aplicarMovimientoPedido(
-                        "compensacion-" + pedidoId,
-                        cantidades,
-                        false,
-                        "Reposición por fallo al crear el pedido " + corto(pedidoId)))
                 .then(Mono.error(error));
     }
 
@@ -708,15 +693,16 @@ public class PedidoService {
                                     .filter(repartidor -> repartidor.getEstado() == EstadoRepartidor.DISPONIBLE
                                             || repartidor.getEstado() == EstadoRepartidor.EN_RUTA))
                             .filter(Repartidor::isActivo)
-                            .filter(repartidor -> coordenadasValidas(
-                                    repartidor.getUbicacionActual()))
+                            .filter(repartidor -> GpsElegibilidad.ubicacionReciente(
+                                    repartidor.getUbicacionActual(), gpsMaxAgeMinutes))
                             .collectList()
                             .flatMapMany(disponibles -> ordenarCandidatosPorEta(disponibles, destino))
                             .concatMap(repartidor -> asignarRepartidor(pedidoId, repartidor.getId(), false)
                                     .doOnError(error -> log.warn(
                                             "Candidato rechazado pedidoId={} repartidorId={} vehiculoId={} estado={} gpsValido={} motivo={}",
                                             pedidoId, repartidor.getId(), repartidor.getVehiculoId(), repartidor.getEstado(),
-                                            coordenadasValidas(repartidor.getUbicacionActual()), error.getMessage()))
+                                            GpsElegibilidad.ubicacionReciente(
+                                                    repartidor.getUbicacionActual(), gpsMaxAgeMinutes), error.getMessage()))
                                     .onErrorResume(OperacionInvalidaException.class, error ->
                                             esCandidatoNoElegible(error)
                                                     ? guardarRechazoYContinuar(ultimoRechazo, error)
@@ -756,7 +742,8 @@ public class PedidoService {
                 || normalizado.contains("maximo de entregas activas")
                 || normalizado.contains("stock insuficiente")
                 || normalizado.contains("no tiene stock")
-                || normalizado.contains("vehiculo asignado no esta disponible");
+                || normalizado.contains("vehiculo asignado no esta disponible")
+                || normalizado.contains("ubicacion gps del repartidor");
     }
     private Flux<Repartidor> ordenarCandidatosPorEta(List<Repartidor> disponibles, Ubicacion destino) {
         if (osrmService == null) {
@@ -972,6 +959,9 @@ public class PedidoService {
 
         return buscar(pedidoId)
                 .flatMap(pedido -> verificarRepartidorAsignado(pedido, uid)
+                        .then((nuevoEstado == EstadoPedido.EN_CAMINO || nuevoEstado == EstadoPedido.ENTREGADO
+                                || nuevoEstado == EstadoPedido.ENTREGA_FALLIDA)
+                                ? validarSiguienteEntrega(pedido) : Mono.empty())
                         .then(Mono.defer(() -> {
                             if (nuevoEstado == EstadoPedido.EN_CAMINO
                                     && pedido.getEstado() == EstadoPedido.CONFIRMADO) {
@@ -984,6 +974,25 @@ public class PedidoService {
                             }
                             return cambiarEstado(pedidoId, nuevoEstado, comentario);
                         })));
+    }
+
+    /** Evita que el repartidor adelante paradas de su cola persistente. */
+    private Mono<Void> validarSiguienteEntrega(Pedido pedido) {
+        if (!StringUtils.hasText(pedido.getRepartidorId())) {
+            return Mono.error(new ApiException(HttpStatus.FORBIDDEN, "El pedido no tiene repartidor asignado."));
+        }
+        return pedidoRepository.findByRepartidorId(pedido.getRepartidorId())
+                .filter(item -> item.getEstado() != EstadoPedido.ENTREGADO
+                        && item.getEstado() != EstadoPedido.CANCELADO)
+                .sort(Comparator.comparing(Pedido::getOrdenEntrega,
+                                Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(Pedido::getCreadoEn,
+                                Comparator.nullsLast(Comparator.naturalOrder())))
+                .next()
+                .filter(siguiente -> pedido.getId().equals(siguiente.getId()))
+                .switchIfEmpty(Mono.error(new OperacionInvalidaException(
+                        "Debes completar primero la siguiente entrega de tu cola.")))
+                .then();
     }
 
     public Mono<PedidoDTO.Response> rechazar(String pedidoId, String observaciones) {
@@ -1056,7 +1065,7 @@ public class PedidoService {
     private Mono<Pedido> aplicarEfectosSecundarios(Pedido pedido, EstadoPedido nuevoEstado) {
         Mono<Void> movimientoStock;
         if (nuevoEstado == EstadoPedido.CANCELADO) {
-            movimientoStock = reponerStock(pedido)
+            movimientoStock = reponerReservaPlantaLegada(pedido)
                     .then(inventarioVehiculoRepository.liberarReserva(pedido.getId()));
         } else if (nuevoEstado == EstadoPedido.ENTREGADO) {
             movimientoStock = inventarioVehiculoRepository.confirmarEntregaPedido(pedido.getId());
@@ -1157,7 +1166,12 @@ public class PedidoService {
                         error -> new OperacionInvalidaException(error.getMessage()));
     }
 
-    private Mono<Void> reponerStock(Pedido pedido) {
+    private Mono<Repartidor> actualizarEstadoRepartidor(String repartidorId, EstadoRepartidor estado) {
+        return repartidorRepository.actualizarEstado(repartidorId, estado)
+                .then(repartidorRepository.findById(repartidorId));
+    }
+
+    private Mono<Void> reponerReservaPlantaLegada(Pedido pedido) {
         return detallePedidoRepository.findByPedidoId(pedido.getId())
                 .collectList()
                 .flatMap(detalles -> {
@@ -1165,17 +1179,8 @@ public class PedidoService {
                     for (DetallePedido detalle : detalles) {
                         cantidades.merge(detalle.getProductoId(), detalle.getCantidad(), Math::addExact);
                     }
-                    return inventarioService.aplicarMovimientoPedido(
-                            pedido.getId(),
-                            cantidades,
-                            false,
-                            "Reposición por cancelación del pedido #" + corto(pedido.getId()));
+                    return inventarioService.reponerReservaPlantaLegada(pedido.getId(), cantidades);
                 });
-    }
-
-    private Mono<Repartidor> actualizarEstadoRepartidor(String repartidorId, EstadoRepartidor estado) {
-        return repartidorRepository.actualizarEstado(repartidorId, estado)
-                .then(repartidorRepository.findById(repartidorId));
     }
 
     private Mono<Void> notificarCliente(Pedido pedido, String titulo, String mensaje) {

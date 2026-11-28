@@ -110,4 +110,11 @@ public class InventarioService {
                                 || error instanceof IllegalArgumentException,
                         error -> new OperacionInvalidaException(error.getMessage()));
     }
+
+    public Mono<Void> reponerReservaPlantaLegada(String pedidoId, Map<String, Integer> cantidades) {
+        return inventarioRepository.reponerReservaPlantaLegada(pedidoId, cantidades)
+                .onErrorMap(error -> error instanceof IllegalStateException
+                                || error instanceof IllegalArgumentException,
+                        error -> new OperacionInvalidaException(error.getMessage()));
+    }
 }

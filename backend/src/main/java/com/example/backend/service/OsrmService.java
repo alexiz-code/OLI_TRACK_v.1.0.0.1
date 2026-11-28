@@ -8,6 +8,7 @@ import com.example.backend.exception.ApiException;
 import com.example.backend.exception.OsrmOperationalException;
 import com.example.backend.model.EstadoRepartidor;
 import com.example.backend.model.EstadoOperativoVehiculo;
+import com.example.backend.util.GpsElegibilidad;
 import com.example.backend.model.Repartidor;
 import com.example.backend.model.Ubicacion;
 import com.example.backend.repository.RepartidorRepository;
@@ -43,6 +44,8 @@ public class OsrmService {
 
     private final WebClient webClient;
     private final OsrmProperties properties;
+    @org.springframework.beans.factory.annotation.Value("${app.pedidos.gps-max-age-minutes:10}")
+    private long gpsMaxAgeMinutes = 10;
     private final RepartidorRepository repartidorRepository;
     private final VehiculoRepository vehiculoRepository;
     private final IdTokenCredentials idTokenCredentials;
@@ -128,7 +131,8 @@ public class OsrmService {
                 .filter(repartidor -> repartidor.getEstado() == EstadoRepartidor.DISPONIBLE
                         || repartidor.getEstado() == EstadoRepartidor.EN_RUTA)
                 .filter(Repartidor::isActivo)
-                .filter(repartidor -> coordenadasValidas(repartidor.getUbicacionActual()))
+                .filter(repartidor -> GpsElegibilidad.ubicacionReciente(
+                        repartidor.getUbicacionActual(), gpsMaxAgeMinutes))
                 .filterWhen(repartidor -> {
                     if (vehiculoRepository == null) return Mono.just(true);
                     if (repartidor.getVehiculoId() == null) return Mono.just(false);

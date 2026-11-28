@@ -221,7 +221,7 @@ class OsrmServiceTest {
         repartidor.setId(id);
         repartidor.setActivo(true);
         repartidor.setEstado(EstadoRepartidor.DISPONIBLE);
-        repartidor.setUbicacionActual(new Ubicacion(latitude, longitude, null));
+        repartidor.setUbicacionActual(new Ubicacion(latitude, longitude));
         return repartidor;
     }
 
