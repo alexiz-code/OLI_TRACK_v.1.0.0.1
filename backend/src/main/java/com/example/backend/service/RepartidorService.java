@@ -186,11 +186,15 @@ public class RepartidorService {
         }
 
         if (estadoCorrecto == repartidor.getEstado()) {
-            return Mono.just(repartidor);
+            return repartidorRepository.sincronizarEstadoVehiculo(repartidor.getId(),
+                            estadoCorrecto == EstadoRepartidor.EN_RUTA ? "EN_REPARTO" : "DISPONIBLE")
+                    .thenReturn(repartidor);
         }
 
         EstadoRepartidor nuevoEstado = estadoCorrecto;
         return repartidorRepository.actualizarEstado(repartidor.getId(), nuevoEstado)
+                .then(repartidorRepository.sincronizarEstadoVehiculo(repartidor.getId(),
+                        nuevoEstado == EstadoRepartidor.EN_RUTA ? "EN_REPARTO" : "DISPONIBLE"))
                 .then(Mono.fromSupplier(() -> {
                     repartidor.setEstado(nuevoEstado);
                     return repartidor;

@@ -28,7 +28,12 @@ public class InventarioVehiculo implements EntidadFirestore {
     private Date actualizadoEn;
 
     @Exclude
+    public int getStockFisico() {
+        return cargado - vendido - entregado + devuelto;
+    }
+
+    @Exclude
     public int getDisponible() {
-        return cargado - reservado - vendido - entregado + devuelto;
+        return getStockFisico() - reservado;
     }
 }

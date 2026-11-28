@@ -746,7 +746,8 @@ public class PedidoService {
             return "SIN_STOCK".equals(pendiente.getCodigo())
                     || "SIN_VEHICULO".equals(pendiente.getCodigo())
                     || "VEHICULO_NO_DISPONIBLE".equals(pendiente.getCodigo())
-                    || "CONFLICTO_RESERVA".equals(pendiente.getCodigo());
+                    || "CONFLICTO_RESERVA".equals(pendiente.getCodigo())
+                    || "INVENTARIO_INCONSISTENTE".equals(pendiente.getCodigo());
         }
         if (error.getMessage() == null) return false;
         String normalizado = Normalizer.normalize(error.getMessage().toLowerCase(Locale.ROOT), Normalizer.Form.NFD)

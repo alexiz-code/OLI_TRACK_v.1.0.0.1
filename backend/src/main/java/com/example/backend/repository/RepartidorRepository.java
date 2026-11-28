@@ -1,6 +1,7 @@
 package com.example.backend.repository;
 
 import com.example.backend.model.EstadoRepartidor;
+import com.example.backend.model.EstadoOperativoVehiculo;
 import com.example.backend.model.Repartidor;
 import com.example.backend.model.Ubicacion;
 import com.example.backend.util.Colecciones;
@@ -89,7 +90,8 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             DocumentReference vehicleRef = firestore.collection(Colecciones.VEHICULOS).document(repartidor.getVehiculoId());
             DocumentSnapshot vehicleSnapshot = transaction.get(vehicleRef).get();
             if (!vehicleSnapshot.exists() || !Boolean.TRUE.equals(vehicleSnapshot.getBoolean("activo"))
-                    || !"DISPONIBLE".equals(vehicleSnapshot.getString("estadoOperativo"))) {
+                    || !repartidorId.equals(vehicleSnapshot.getString("repartidorId"))
+                    || !EstadoOperativoVehiculo.permiteAsignacion(vehicleSnapshot.getString("estadoOperativo"))) {
                 throw new IllegalStateException("El vehiculo asignado no esta disponible para nuevos pedidos.");
             }
             long nuevoOrden = Math.addExact(ultimaSecuencia, 1L);
@@ -98,6 +100,9 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                     "estado", EstadoRepartidor.EN_RUTA.name(),
                     "ultimaOrdenEntrega", nuevoOrden
             ));
+            if ("DISPONIBLE".equals(EstadoOperativoVehiculo.normalizar(vehicleSnapshot.getString("estadoOperativo")))) {
+                transaction.update(vehicleRef, "estadoOperativo", "EN_REPARTO", "actualizadoEn", new java.util.Date());
+            }
             repartidor.setEstado(EstadoRepartidor.EN_RUTA);
             repartidor.setUltimaOrdenEntrega(nuevoOrden);
             return repartidor;
@@ -112,6 +117,26 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                 throw new IllegalStateException("No existe el repartidor " + repartidorId);
             }
             transaction.update(ref, "estado", estado.name());
+            return null;
+        })).then();
+    }
+
+    /** Sincroniza el estado de ruta sin sobrescribir mantenimiento, inactividad o bloqueo. */
+    public Mono<Void> sincronizarEstadoVehiculo(String repartidorId, String estadoObjetivo) {
+        DocumentReference driverRef = collection().document(repartidorId);
+        return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot driver = transaction.get(driverRef).get();
+            if (!driver.exists()) return null;
+            String vehicleId = driver.getString("vehiculoId");
+            if (vehicleId == null || vehicleId.isBlank()) return null;
+            DocumentReference vehicleRef = firestore.collection(Colecciones.VEHICULOS).document(vehicleId);
+            DocumentSnapshot vehicle = transaction.get(vehicleRef).get();
+            if (!vehicle.exists() || !repartidorId.equals(vehicle.getString("repartidorId"))) return null;
+            String actual = EstadoOperativoVehiculo.normalizar(vehicle.getString("estadoOperativo"));
+            if (("DISPONIBLE".equals(actual) || "EN_REPARTO".equals(actual))
+                    && !actual.equals(EstadoOperativoVehiculo.normalizar(estadoObjetivo))) {
+                transaction.update(vehicleRef, "estadoOperativo", estadoObjetivo, "actualizadoEn", new java.util.Date());
+            }
             return null;
         })).then();
     }

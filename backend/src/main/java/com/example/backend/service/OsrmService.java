@@ -7,6 +7,7 @@ import com.example.backend.dto.UbicacionDTO;
 import com.example.backend.exception.ApiException;
 import com.example.backend.exception.OsrmOperationalException;
 import com.example.backend.model.EstadoRepartidor;
+import com.example.backend.model.EstadoOperativoVehiculo;
 import com.example.backend.model.Repartidor;
 import com.example.backend.model.Ubicacion;
 import com.example.backend.repository.RepartidorRepository;
@@ -132,7 +133,9 @@ public class OsrmService {
                     if (vehiculoRepository == null) return Mono.just(true);
                     if (repartidor.getVehiculoId() == null) return Mono.just(false);
                     return vehiculoRepository.findById(repartidor.getVehiculoId())
-                            .map(vehiculo -> vehiculo.isActivo() && "DISPONIBLE".equals(vehiculo.getEstadoOperativo()))
+                            .map(vehiculo -> vehiculo.isActivo()
+                                    && repartidor.getId().equals(vehiculo.getRepartidorId())
+                                    && EstadoOperativoVehiculo.permiteAsignacion(vehiculo.getEstadoOperativo()))
                             .defaultIfEmpty(false);
                 })
                 .take((long) properties.getMaxTableCandidates() + 1)

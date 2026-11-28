@@ -19,4 +19,17 @@ class InventarioVehiculoTest {
         assertEquals(22, inventory.getDisponible());
         assertTrue(InventarioVehiculo.class.getMethod("getDisponible").isAnnotationPresent(Exclude.class));
     }
+
+    @Test
+    void disponibleRestaVentasEntregasYReservasYConsideraDevoluciones() {
+        InventarioVehiculo inventory = new InventarioVehiculo();
+        inventory.setCargado(100);
+        inventory.setVendido(12);
+        inventory.setEntregado(8);
+        inventory.setDevuelto(3);
+        inventory.setReservado(20);
+
+        assertEquals(83, inventory.getStockFisico());
+        assertEquals(63, inventory.getDisponible());
+    }
 }

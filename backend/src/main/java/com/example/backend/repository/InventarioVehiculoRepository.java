@@ -58,13 +58,19 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 if (entrada.getValue() == null || entrada.getValue() <= 0) {
                     throw new IllegalArgumentException("La cantidad reservada debe ser mayor que cero.");
                 }
-                DocumentReference stockRef = collection().document(vehiculoId + "_" + entrada.getKey());
-                DocumentSnapshot stockSnapshot = transaction.get(stockRef).get();
+                DocumentSnapshot stockSnapshot = buscarStock(transaction, vehiculoId, entrada.getKey());
                 if (!stockSnapshot.exists()) {
                     throw new AsignacionPendienteException("SIN_STOCK", "SIN_STOCK productoId=" + entrada.getKey()
                             + " cantidadSolicitada=" + entrada.getValue() + " documentoInventario=ausente");
                 }
                 InventarioVehiculo stock = stockSnapshot.toObject(InventarioVehiculo.class);
+                if (stock == null || (stock.getVehiculoId() != null && !vehiculoId.equals(stock.getVehiculoId()))
+                        || (stock.getProductoId() != null && !entrada.getKey().equals(stock.getProductoId()))) {
+                    throw new AsignacionPendienteException("INVENTARIO_INCONSISTENTE",
+                            "El documento de inventario no corresponde al vehículo y producto solicitados.");
+                }
+                stock.setVehiculoId(vehiculoId);
+                stock.setProductoId(entrada.getKey());
                 if (stock == null || stock.getDisponible() < entrada.getValue()) {
                     int fisico = stock == null ? 0 : stock.getCargado() - stock.getVendido()
                             - stock.getEntregado() + stock.getDevuelto();
@@ -74,15 +80,15 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                             + " solicitado=" + entrada.getValue() + " fisico=" + fisico
                             + " reservado=" + reservado + " disponible=" + disponible);
                 }
+                stock.setId(stockSnapshot.getId());
                 stocks.put(entrada.getKey(), stock);
             }
             for (java.util.Map.Entry<String, Integer> entrada : entradas) {
-                DocumentReference stockRef = collection().document(vehiculoId + "_" + entrada.getKey());
                 InventarioVehiculo stock = stocks.get(entrada.getKey());
                 stock.setReservado(stock.getReservado() + entrada.getValue());
                 stock.setRepartidorId(repartidorId);
                 stock.setActualizadoEn(new Date());
-                transaction.set(stockRef, stock);
+                transaction.set(collection().document(stock.getId()), stock);
             }
             transaction.set(operacionRef, java.util.Map.of(
                     "pedidoId", pedidoId,
@@ -117,18 +123,18 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             for (java.util.Map.Entry<?, ?> entrada : cantidades.entrySet()) {
                 String productoId = String.valueOf(entrada.getKey());
                 int cantidad = ((Number) entrada.getValue()).intValue();
-                DocumentReference stockRef = collection().document(vehiculoId + "_" + productoId);
-                DocumentSnapshot stockSnapshot = transaction.get(stockRef).get();
+                DocumentSnapshot stockSnapshot = buscarStock(transaction, vehiculoId, productoId);
                 if (!stockSnapshot.exists()) {
                     continue;
                 }
                 InventarioVehiculo stock = stockSnapshot.toObject(InventarioVehiculo.class);
+                stock.setId(stockSnapshot.getId());
                 stock.setReservado(Math.max(0, stock.getReservado() - cantidad));
                 stock.setActualizadoEn(new Date());
                 stocksLiberar.add(stock);
             }
             for (InventarioVehiculo stock : stocksLiberar) {
-                DocumentReference stockRef = collection().document(stock.getVehiculoId() + "_" + stock.getProductoId());
+                DocumentReference stockRef = collection().document(stock.getId());
                 transaction.set(stockRef, stock);
             }
             transaction.update(operacionRef, "estado", "LIBERADA", "actualizadoEn", new Date());
@@ -157,19 +163,19 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             for (java.util.Map.Entry<?, ?> entrada : cantidades.entrySet()) {
                 String productoId = String.valueOf(entrada.getKey());
                 int cantidad = ((Number) entrada.getValue()).intValue();
-                DocumentReference stockRef = collection().document(vehiculoId + "_" + productoId);
-                DocumentSnapshot stockSnapshot = transaction.get(stockRef).get();
+                DocumentSnapshot stockSnapshot = buscarStock(transaction, vehiculoId, productoId);
                 if (!stockSnapshot.exists()) {
                     throw new IllegalStateException("No existe el stock reservado del pedido.");
                 }
                 InventarioVehiculo stock = stockSnapshot.toObject(InventarioVehiculo.class);
+                stock.setId(stockSnapshot.getId());
                 stock.setReservado(Math.max(0, stock.getReservado() - cantidad));
                 stock.setEntregado(stock.getEntregado() + cantidad);
                 stock.setActualizadoEn(new Date());
                 stocksEntregar.add(stock);
             }
             for (InventarioVehiculo stock : stocksEntregar) {
-                DocumentReference stockRef = collection().document(stock.getVehiculoId() + "_" + stock.getProductoId());
+                DocumentReference stockRef = collection().document(stock.getId());
                 transaction.set(stockRef, stock);
             }
             transaction.update(operacionRef, "estado", "ENTREGADA", "actualizadoEn", new Date());
@@ -219,10 +225,8 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             for (java.util.Map.Entry<?, ?> entry : cantidades.entrySet()) {
                 String productoId = String.valueOf(entry.getKey());
                 int cantidad = ((Number) entry.getValue()).intValue();
-                DocumentReference origenRef = collection().document(vehiculoAnteriorId + "_" + productoId);
-                DocumentReference destinoRef = collection().document(vehiculoNuevoId + "_" + productoId);
-                DocumentSnapshot origenSnapshot = transaction.get(origenRef).get();
-                DocumentSnapshot destinoSnapshot = transaction.get(destinoRef).get();
+                DocumentSnapshot origenSnapshot = buscarStock(transaction, vehiculoAnteriorId, productoId);
+                DocumentSnapshot destinoSnapshot = buscarStock(transaction, vehiculoNuevoId, productoId);
                 if (!origenSnapshot.exists() || !destinoSnapshot.exists()) {
                     throw new IllegalStateException("Falta el stock de un producto para completar la reasignación.");
                 }
@@ -232,6 +236,8 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                         || destino == null || destino.getDisponible() < cantidad) {
                     throw new IllegalStateException("El vehículo de destino no tiene stock disponible suficiente.");
                 }
+                origen.setId(origenSnapshot.getId());
+                destino.setId(destinoSnapshot.getId());
                 productos.put(productoId, cantidad);
                 stockOrigen.put(productoId, origen);
                 stockDestino.put(productoId, destino);
@@ -242,12 +248,12 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 InventarioVehiculo origen = stockOrigen.get(productoId);
                 origen.setReservado(origen.getReservado() - cantidad);
                 origen.setActualizadoEn(ahora);
-                transaction.set(collection().document(vehiculoAnteriorId + "_" + productoId), origen);
+                transaction.set(collection().document(origen.getId()), origen);
                 InventarioVehiculo destino = stockDestino.get(productoId);
                 destino.setReservado(destino.getReservado() + cantidad);
                 destino.setRepartidorId(nuevoRepartidorId);
                 destino.setActualizadoEn(ahora);
-                transaction.set(collection().document(vehiculoNuevoId + "_" + productoId), destino);
+                transaction.set(collection().document(destino.getId()), destino);
             }
             transaction.update(operacionRef, "vehiculoId", vehiculoNuevoId,
                     "repartidorId", nuevoRepartidorId, "actualizadoEn", ahora);
@@ -272,9 +278,9 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             DocumentSnapshot operacion = transaction.get(operacionRef).get();
             if (operacion.exists()) {
                 String productoExistente = operacion.getString("productoPrincipalId");
-                return productoExistente == null ? null : transaction.get(
-                        collection().document(vehiculoId + "_" + productoExistente)).get()
-                        .toObject(InventarioVehiculo.class);
+                if (productoExistente == null) return null;
+                DocumentSnapshot existente = buscarStock(transaction, vehiculoId, productoExistente);
+                return existente.exists() ? existente.toObject(InventarioVehiculo.class) : null;
             }
             if (cantidades == null || cantidades.isEmpty()) {
                 throw new IllegalArgumentException("Indica al menos un producto para transferir.");
@@ -296,12 +302,13 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 Inventario inventarioPlanta = planta.toObject(Inventario.class);
                 if (inventarioPlanta == null || inventarioPlanta.getStockActual() < cantidad)
                     throw new IllegalStateException("Stock insuficiente en planta para " + productoId);
-                DocumentReference stockRef = collection().document(vehiculoId + "_" + productoId);
-                DocumentSnapshot stockSnap = transaction.get(stockRef).get();
+                DocumentSnapshot stockSnap = buscarStock(transaction, vehiculoId, productoId);
+                DocumentReference stockRef = stockSnap.exists() ? stockSnap.getReference()
+                        : collection().document(vehiculoId + "_" + productoId);
                 InventarioVehiculo stock = stockSnap.exists() ? stockSnap.toObject(InventarioVehiculo.class) : new InventarioVehiculo();
                 if (stock == null) stock = new InventarioVehiculo();
                 int anteriorPlanta = inventarioPlanta.getStockActual();
-                stock.setId(vehiculoId + "_" + productoId);
+                stock.setId(stockRef.getId());
                 stock.setVehiculoId(vehiculoId);
                 stock.setRepartidorId(repartidorId);
                 stock.setProductoId(productoId);
@@ -347,8 +354,8 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 Object lineas = operacionExistente.get("productos");
                 if (lineas instanceof java.util.Map<?, ?> mapa && !mapa.isEmpty()) {
                     String productoId = String.valueOf(mapa.keySet().iterator().next());
-                    return transaction.get(collection().document(vehiculoId + "_" + productoId)).get()
-                            .toObject(InventarioVehiculo.class);
+                    DocumentSnapshot existente = buscarStock(transaction, vehiculoId, productoId);
+                    return existente.exists() ? existente.toObject(InventarioVehiculo.class) : null;
                 }
                 return null;
             }
@@ -358,8 +365,7 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 int cantidad = entrada.getValue() == null ? 0 : entrada.getValue();
                 if (cantidad <= 0) throw new IllegalArgumentException("La cantidad debe ser mayor que cero.");
                 String productoId = entrada.getKey();
-                DocumentReference stockRef = collection().document(vehiculoId + "_" + productoId);
-                DocumentSnapshot stockSnapshot = transaction.get(stockRef).get();
+                DocumentSnapshot stockSnapshot = buscarStock(transaction, vehiculoId, productoId);
                 if (!stockSnapshot.exists()) throw new IllegalStateException("No existe stock del producto en el vehículo.");
                 InventarioVehiculo stock = stockSnapshot.toObject(InventarioVehiculo.class);
                 if (stock == null || stock.getDisponible() < cantidad) throw new IllegalStateException("La devolución supera el stock físico disponible (sin reservas).");
@@ -368,7 +374,8 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 DocumentSnapshot plantaDoc = plantaResult.getDocuments().get(0);
                 Inventario planta = plantaDoc.toObject(Inventario.class);
                 if (planta == null) throw new IllegalStateException("No se pudo leer inventario de planta.");
-                cambios.add(new MovimientoDevolucion(stockRef, plantaDoc.getReference(), stock, planta,
+                stock.setId(stockSnapshot.getId());
+                cambios.add(new MovimientoDevolucion(stockSnapshot.getReference(), plantaDoc.getReference(), stock, planta,
                         productoId, cantidad, planta.getStockActual()));
             }
             for (MovimientoDevolucion cambio : cambios) {
@@ -402,6 +409,31 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
         movimiento.setTipoMovimiento(tipo); movimiento.setCantidad(cantidad); movimiento.setMotivo(motivo);
         movimiento.setUsuarioResponsableId(usuario);
         return movimiento;
+    }
+
+    /** Resuelve el mismo registro incluso si una versión anterior usó un ID de documento distinto. */
+    private DocumentSnapshot buscarStock(com.google.cloud.firestore.Transaction transaction,
+                                         String vehiculoId, String productoId) throws Exception {
+        QuerySnapshot porVehiculo = transaction.get(collection().whereEqualTo("vehiculoId", vehiculoId)).get();
+        java.util.List<com.google.cloud.firestore.QueryDocumentSnapshot> porClaves = porVehiculo.getDocuments().stream()
+                .filter(documento -> productoId.equals(documento.getString("productoId")))
+                .toList();
+        if (porClaves.size() > 1) {
+            throw new IllegalStateException("Hay inventarios duplicados para vehiculoId=" + vehiculoId
+                    + " productoId=" + productoId);
+        }
+        if (!porClaves.isEmpty()) return porClaves.get(0);
+        DocumentReference canonico = collection().document(vehiculoId + "_" + productoId);
+        DocumentSnapshot documento = transaction.get(canonico).get();
+        if (documento.exists()) {
+            String vehiculoRegistrado = documento.getString("vehiculoId");
+            String productoRegistrado = documento.getString("productoId");
+            if ((vehiculoRegistrado != null && !vehiculoId.equals(vehiculoRegistrado))
+                    || (productoRegistrado != null && !productoId.equals(productoRegistrado))) {
+                throw new IllegalStateException("El ID de inventario canónico apunta a otro vehículo o producto.");
+            }
+        }
+        return documento;
     }
 
     private record MovimientoCarga(DocumentReference plantaRef, DocumentReference stockRef, Inventario inventarioPlanta,

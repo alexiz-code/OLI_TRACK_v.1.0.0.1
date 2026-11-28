@@ -50,6 +50,10 @@ class RepartidorServiceTest {
                 org.mockito.ArgumentMatchers.anyString(),
                 org.mockito.ArgumentMatchers.any(EstadoRepartidor.class)
         )).thenReturn(reactor.core.publisher.Mono.empty());
+        when(repartidorRepository.sincronizarEstadoVehiculo(
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString()
+        )).thenReturn(reactor.core.publisher.Mono.empty());
     }
 
     @Test
