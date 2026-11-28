@@ -128,12 +128,6 @@ export class ClientPortalComponent implements OnInit {
     }
 
     try {
-      await this.service.reloadRepartidoresDisponibles();
-    } catch (error: unknown) {
-      console.error('Error al cargar repartidores:', error);
-    }
-
-    try {
       await this.service.reloadConfiguracion();
       const disponibles = this.metodos();
       if (disponibles.length && !disponibles.includes(this.selectedMetodo())) {

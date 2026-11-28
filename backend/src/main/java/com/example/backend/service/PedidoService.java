@@ -6,6 +6,7 @@ import com.example.backend.dto.IncidenciaDTO;
 import com.example.backend.dto.PedidoDTO;
 import com.example.backend.dto.UbicacionDTO;
 import com.example.backend.exception.ApiException;
+import com.example.backend.exception.AsignacionPendienteException;
 import com.example.backend.exception.OperacionInvalidaException;
 import com.example.backend.exception.RecursoNoEncontradoException;
 import com.example.backend.config.FirebaseProperties;
@@ -308,11 +309,31 @@ public class PedidoService {
                                 .thenReturn(mapper.toDTO(guardado, lineas))
                                 .flatMap(response -> asignarRepartidorAutomatico(guardado.getId())
                                         .onErrorResume(error -> {
-                                            log.info("Pedido {} queda pendiente para reintento de asignación: {}",
-                                                    guardado.getId(), error.getMessage());
-                                            return Mono.just(response);
+                                            log.warn("La asignación automática del pedido {} quedó pendiente", guardado.getId(), error);
+                                            return registrarFalloAsignacion(guardado.getId(), error)
+                                                    .then(pedidoRepository.findById(guardado.getId())
+                                                            .flatMap(this::enriquecer))
+                                                    .switchIfEmpty(Mono.just(response));
                                         })))
                         .onErrorResume(error -> limpiarPedidoFallido(pedido.getId(), cantidades, error))));
+    }
+
+    private Mono<Void> registrarFalloAsignacion(String pedidoId, Throwable error) {
+        return pedidoRepository.findById(pedidoId)
+                .flatMap(pedido -> {
+                    int intentos = pedido.getIntentosAsignacion() == null ? 1 : pedido.getIntentosAsignacion() + 1;
+                    long demoraSegundos = Math.min(300L, 30L * (1L << Math.min(intentos - 1, 4)));
+                    String codigo = error instanceof AsignacionPendienteException pendiente
+                            ? pendiente.getCodigo()
+                            : "ERROR_DE_ASIGNACION";
+                    pedido.setEstadoAsignacion("EN_ESPERA");
+                    pedido.setCodigoMotivoAsignacion(codigo);
+                    pedido.setDetalleMotivoAsignacion(error.getMessage());
+                    pedido.setIntentosAsignacion(intentos);
+                    pedido.setUltimoIntentoAsignacion(new Date());
+                    pedido.setProximoIntentoAsignacion(new Date(System.currentTimeMillis() + demoraSegundos * 1000));
+                    return pedidoRepository.save(pedido).then();
+                });
     }
 
     private Mono<DetallePedidoDTO> resolverLinea(DetallePedidoDTO linea) {
@@ -601,6 +622,10 @@ public class PedidoService {
                                         pedido.setEntregaAceptada(true);
                                         pedido.setOrdenEntrega(repartidor.getUltimaOrdenEntrega());
                                         pedido.setAsignadoEn(new Date());
+                                        pedido.setEstadoAsignacion("ASIGNADO");
+                                        pedido.setCodigoMotivoAsignacion(null);
+                                        pedido.setDetalleMotivoAsignacion(null);
+                                        pedido.setProximoIntentoAsignacion(null);
 
                                         if (pedido.getEstado() == EstadoPedido.PENDIENTE) {
                                             pedido.setEstado(EstadoPedido.CONFIRMADO);
@@ -656,8 +681,8 @@ public class PedidoService {
                     }
                     Ubicacion destino = pedido.getUbicacionEntrega();
                     if (!coordenadasValidas(destino)) {
-                        return Mono.error(new OperacionInvalidaException(
-                                "El pedido no tiene coordenadas para calcular la cercanía"));
+                        return Mono.error(new AsignacionPendienteException(
+                                "GPS_NO_DISPONIBLE", "El pedido no tiene coordenadas válidas para calcular la ruta"));
                     }
                     return repartidorService.sincronizarEstados()
                             .thenMany(repartidorRepository.findAll()
@@ -674,8 +699,8 @@ public class PedidoService {
                                                     ? Mono.empty()
                                                     : Mono.error(error)))
                             .next()
-                            .switchIfEmpty(Mono.error(new OperacionInvalidaException(
-                                    "No hay repartidores disponibles con ubicación GPS")));
+                            .switchIfEmpty(Mono.error(new AsignacionPendienteException(
+                                    "SIN_REPARTIDORES", "No hay repartidores elegibles con GPS, vehículo, stock y ruta")));
                 });
     }
 
@@ -743,16 +768,20 @@ public class PedidoService {
     }
 
     public Mono<Void> asignarPedidosSinRepartidor() {
+        Date ahora = new Date();
         return pedidoRepository.findAll()
                 .filter(pedido -> !StringUtils.hasText(pedido.getRepartidorId()))
                 .filter(pedido -> pedido.getEstado() == EstadoPedido.PENDIENTE
                         || pedido.getEstado() == EstadoPedido.CONFIRMADO
                         || pedido.getEstado() == EstadoPedido.EN_PREPARACION)
+                .filter(pedido -> pedido.getProximoIntentoAsignacion() == null
+                        || !pedido.getProximoIntentoAsignacion().after(ahora))
                 .filter(pedido -> coordenadasValidas(pedido.getUbicacionEntrega()))
                 .concatMap(pedido -> asignarRepartidorAutomatico(pedido.getId())
                         .onErrorResume(error -> {
-                            log.debug("Pedido {} permanece en espera de asignación: {}", pedido.getId(), error.getMessage());
-                            return Mono.empty();
+                            log.warn("No se pudo reintentar la asignación del pedido {}", pedido.getId(), error);
+                            return registrarFalloAsignacion(pedido.getId(), error)
+                                    .then(Mono.<PedidoDTO.Response>empty());
                         }))
                 .then();
     }

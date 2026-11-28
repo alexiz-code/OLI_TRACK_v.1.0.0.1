@@ -79,6 +79,14 @@ public class Pedido implements EntidadFirestore {
     private String asignacionToken;
     private Date asignacionBloqueadaHasta;
 
+    /** Estado interno persistente del motor de asignación automática. */
+    private String estadoAsignacion;
+    private String codigoMotivoAsignacion;
+    private String detalleMotivoAsignacion;
+    private Integer intentosAsignacion;
+    private Date ultimoIntentoAsignacion;
+    private Date proximoIntentoAsignacion;
+
     @ServerTimestamp
     private Date creadoEn;
 
