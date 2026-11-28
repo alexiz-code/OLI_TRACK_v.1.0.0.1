@@ -459,7 +459,8 @@ public class PedidoService {
                         .sorted(Comparator.comparing(Pedido::getOrdenEntrega,
                                 Comparator.nullsLast(Comparator.naturalOrder()))
                                 .thenComparing(Pedido::getCreadoEn,
-                                        Comparator.nullsLast(Comparator.naturalOrder())))
+                                        Comparator.nullsLast(Comparator.naturalOrder()))
+                                .thenComparing(Pedido::getId, Comparator.nullsLast(Comparator.naturalOrder())))
                         .toList()))
                 .flatMap(this::enriquecer);
     }
@@ -736,11 +737,9 @@ public class PedidoService {
      */
     private boolean esCandidatoNoElegible(OperacionInvalidaException error) {
         if (error instanceof AsignacionPendienteException pendiente) {
-            return "SIN_STOCK".equals(pendiente.getCodigo())
-                    || "SIN_VEHICULO".equals(pendiente.getCodigo())
-                    || "VEHICULO_NO_DISPONIBLE".equals(pendiente.getCodigo())
-                    || "CONFLICTO_RESERVA".equals(pendiente.getCodigo())
-                    || "INVENTARIO_INCONSISTENTE".equals(pendiente.getCodigo());
+            // Los rechazos estructurados corresponden al candidato actual; conservar
+            // el código en el pedido en espera y continuar probando otros candidatos.
+            return pendiente.getCodigo() != null && !pendiente.getCodigo().isBlank();
         }
         if (error.getMessage() == null) return false;
         String normalizado = Normalizer.normalize(error.getMessage().toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
@@ -1116,7 +1115,8 @@ public class PedidoService {
                         .sorted(Comparator.comparing(Pedido::getOrdenEntrega,
                                         Comparator.nullsLast(Comparator.naturalOrder()))
                                 .thenComparing(Pedido::getCreadoEn,
-                                        Comparator.nullsLast(Comparator.naturalOrder())))
+                                        Comparator.nullsLast(Comparator.naturalOrder()))
+                                .thenComparing(Pedido::getId, Comparator.nullsLast(Comparator.naturalOrder())))
                         .findFirst()
                         .map(siguiente -> repartidorRepository.findById(repartidorId)
                                 .flatMap(repartidor -> notificacionService.crear(

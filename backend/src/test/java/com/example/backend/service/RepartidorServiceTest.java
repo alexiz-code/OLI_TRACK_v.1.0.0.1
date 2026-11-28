@@ -138,6 +138,31 @@ class RepartidorServiceTest {
         assertEquals(List.of("r1", "r2"), asignables.stream().map(RepartidorDTO.Response::getId).toList());
     }
 
+    @Test
+    void listarDisponiblesExcluyeCandidatosQueFallanLaPoliticaRealDeElegibilidad() {
+        Repartidor elegible = repartidor("r1", EstadoRepartidor.DISPONIBLE);
+        elegible.setVehiculoId("v1");
+        Repartidor sinVehiculoElegible = repartidor("r2", EstadoRepartidor.DISPONIBLE);
+        sinVehiculoElegible.setVehiculoId("v2");
+        when(repartidorRepository.findAll()).thenReturn(Flux.just(elegible, sinVehiculoElegible));
+        when(pedidoRepository.findAll()).thenReturn(Flux.empty());
+        when(pedidoRepository.findByRepartidorId("r1")).thenReturn(Flux.empty());
+        when(pedidoRepository.findByRepartidorId("r2")).thenReturn(Flux.empty());
+        when(repartidorRepository.esElegibleParaAsignacion("r1"))
+                .thenReturn(reactor.core.publisher.Mono.just(true));
+        when(repartidorRepository.esElegibleParaAsignacion("r2"))
+                .thenReturn(reactor.core.publisher.Mono.just(false));
+        when(usuarioRepository.findById("ur1"))
+                .thenReturn(reactor.core.publisher.Mono.just(usuario("ur1")));
+        when(mapper.toDTO(elegible)).thenReturn(response("r1", EstadoRepartidor.DISPONIBLE));
+
+        List<RepartidorDTO.Response> disponibles = repartidorService.listarDisponibles().collectList().block();
+
+        assertEquals(List.of("r1"), disponibles.stream().map(RepartidorDTO.Response::getId).toList());
+        verify(repartidorRepository).esElegibleParaAsignacion("r1");
+        verify(repartidorRepository).esElegibleParaAsignacion("r2");
+    }
+
     private Repartidor repartidor(String id, EstadoRepartidor estado) {
         Repartidor repartidor = new Repartidor();
         repartidor.setId(id);

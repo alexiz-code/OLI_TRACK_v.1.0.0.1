@@ -130,10 +130,12 @@ public class RepartidorService {
     /** Repartidores libres para que un administrador o cliente les asigne un pedido. */
     public Flux<RepartidorDTO.Response> listarDisponibles() {
         return sincronizarEstados()
-                .thenMany(repartidorRepository.findByEstado(EstadoRepartidor.DISPONIBLE))
-                .filter(Repartidor::isActivo)
-                .filter(repartidor -> repartidor.getVehiculoId() != null || repartidor.getPlacaVehiculo() != null)
-                .map(mapper::toDTO);
+                .thenMany(repartidorRepository.findAll()
+                        .filter(repartidor -> repartidor.getEstado() == EstadoRepartidor.DISPONIBLE
+                                || repartidor.getEstado() == EstadoRepartidor.EN_RUTA)
+                        .filter(Repartidor::isActivo)
+                        .filterWhen(repartidor -> repartidorRepository.esElegibleParaAsignacion(repartidor.getId()))
+                        .flatMap(this::enriquecer));
     }
 
     public Flux<RepartidorDTO.Response> listarAsignablesManualmente() {

@@ -31,6 +31,46 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
         return findByField("usuarioId", usuarioId).next();
     }
 
+    /**
+     * Aplica, sin reclamar ni cambiar el estado, los mismos requisitos persistentes
+     * que se vuelven a comprobar al reservar el repartidor para un pedido.
+     */
+    public Mono<Boolean> esElegibleParaAsignacion(String repartidorId) {
+        DocumentReference ref = collection().document(repartidorId);
+        return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot snapshot = transaction.get(ref).get();
+            if (!snapshot.exists()) return false;
+            Repartidor repartidor = snapshot.toObject(Repartidor.class);
+            if (repartidor == null || !repartidor.isActivo()
+                    || (repartidor.getEstado() != EstadoRepartidor.DISPONIBLE
+                    && repartidor.getEstado() != EstadoRepartidor.EN_RUTA)
+                    || repartidor.getVehiculoId() == null || repartidor.getVehiculoId().isBlank()
+                    || repartidor.getUsuarioId() == null || repartidor.getUsuarioId().isBlank()
+                    || !GpsElegibilidad.ubicacionReciente(repartidor.getUbicacionActual(), gpsMaxAgeMinutes)) {
+                return false;
+            }
+            DocumentSnapshot usuario = transaction.get(
+                    firestore.collection(Colecciones.USUARIOS).document(repartidor.getUsuarioId())).get();
+            if (!usuario.exists() || !Boolean.TRUE.equals(usuario.getBoolean("activo"))
+                    || !"REPARTIDOR".equals(usuario.getString("rol"))) return false;
+
+            DocumentSnapshot vehiculo = transaction.get(
+                    firestore.collection(Colecciones.VEHICULOS).document(repartidor.getVehiculoId())).get();
+            if (!vehiculo.exists() || !Boolean.TRUE.equals(vehiculo.getBoolean("activo"))
+                    || !repartidorId.equals(vehiculo.getString("repartidorId"))
+                    || !"OK".equals(EstadoOperativoVehiculo.codigoRechazo(vehiculo.getString("estadoOperativo")))) {
+                return false;
+            }
+            QuerySnapshot pedidos = transaction.get(firestore.collection(Colecciones.PEDIDOS)
+                    .whereEqualTo("repartidorId", repartidorId)).get();
+            long activos = pedidos.getDocuments().stream().filter(document -> {
+                String estado = document.getString("estado");
+                return estado != null && !"ENTREGADO".equals(estado) && !"CANCELADO".equals(estado);
+            }).count();
+            return activos < maxEntregasActivas;
+        }));
+    }
+
     /** Usado por GET /api/repartidores/disponibles. */
     public Flux<Repartidor> findByEstado(EstadoRepartidor estado) {
         return findByField("estado", estado.name());
@@ -84,7 +124,8 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                             java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
                     .toList();
             if (pedidosActivos.size() >= maxEntregasActivas) {
-                throw new IllegalStateException("El repartidor alcanzó el máximo de entregas activas permitido.");
+                throw new com.example.backend.exception.AsignacionPendienteException(
+                        "CAPACIDAD_AGOTADA", "El repartidor alcanzó el máximo de entregas activas permitido.");
             }
             long ultimaSecuencia = Math.max(0L, repartidor.getUltimaOrdenEntrega());
             for (DocumentSnapshot pedido : pedidosActivos) {
@@ -115,7 +156,8 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                         "Elegibilidad rechazada codigo={} repartidorId={} vehiculoId={} estadoVehiculo={} activo={} responsableCoincide={}",
                         codigoRechazo, repartidorId, repartidor.getVehiculoId(), estadoVehiculo,
                         vehiculoActivo, repartidorId.equals(responsableActual));
-                throw new IllegalStateException("El vehiculo asignado no esta disponible para nuevos pedidos.");
+                throw new com.example.backend.exception.AsignacionPendienteException(codigoRechazo,
+                        "El vehículo asignado no está disponible para nuevos pedidos (" + codigoRechazo + ").");
             }
             long nuevoOrden = Math.addExact(ultimaSecuencia, 1L);
             migraciones.forEach(transaction::update);
