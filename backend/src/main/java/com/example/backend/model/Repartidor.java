@@ -36,6 +36,9 @@ public class Repartidor implements EntidadFirestore {
 
     private boolean activo = true;
 
+    /** Secuencia monotónica para ordenar la cola persistente de entregas del conductor. */
+    private long ultimaOrdenEntrega;
+
     @ServerTimestamp
     private Date creadoEn;
 }

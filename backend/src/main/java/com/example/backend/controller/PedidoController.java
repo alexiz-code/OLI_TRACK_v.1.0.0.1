@@ -290,18 +290,6 @@ public class PedidoController {
     // ACCIONES DEL REPARTIDOR
     // ============================================================
 
-    @PatchMapping("/{id}/aceptar")
-    @PreAuthorize("hasRole('REPARTIDOR')")
-    public Mono<PedidoDTO.Response> aceptarEntrega(
-            @PathVariable String id) {
-
-        return SecurityContextUtils.usuarioActual()
-                .flatMap(actual ->
-                        pedidoService.aceptarEntrega(
-                                id,
-                                actual.getUid()));
-    }
-
     @PatchMapping("/{id}/llegada")
     @PreAuthorize("hasRole('REPARTIDOR')")
     public Mono<PedidoDTO.Response> registrarLlegada(

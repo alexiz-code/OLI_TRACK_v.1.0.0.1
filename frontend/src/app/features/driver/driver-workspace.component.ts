@@ -49,6 +49,23 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     )
   );
 
+  readonly pedidosEnCola = computed(() =>
+    [...this.service.pedidos()].sort((a, b) =>
+      (a.ordenEntrega ?? Number.MAX_SAFE_INTEGER) -
+        (b.ordenEntrega ?? Number.MAX_SAFE_INTEGER) ||
+      new Date(a.creadoEn).getTime() - new Date(b.creadoEn).getTime()
+    )
+  );
+
+  readonly entregaActual = computed<Pedido | null>(() =>
+    this.pedidosEnCola().find(pedido => pedido.estado === 'EN_CAMINO') ??
+    this.pedidosEnCola()[0] ?? null
+  );
+
+  readonly proximasEntregas = computed(() =>
+    this.pedidosEnCola().filter(pedido => pedido.id !== this.entregaActual()?.id)
+  );
+
   readonly guardandoEstado = signal(false);
 
 
@@ -151,6 +168,7 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
 
     await this.cargarDatosComerciales();
     this.stockRefreshTimer = setInterval(() => {
+      this.service.reloadMisEntregas().catch(() => undefined);
       const id = this.vehiculoAsignado()?.id;
       if (id) this.service.stockVehiculo(id).then(stock => this.stockVehiculo.set(stock)).catch(() => undefined);
     }, 20000);
@@ -277,19 +295,6 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     this.fotoNegocioVisible.set(null);
   }
 
-  puedeAceptar(p: Pedido): boolean {
-
-    return (
-      !p.entregaAceptada &&
-      (
-        p.estado === 'CONFIRMADO' ||
-        p.estado === 'EN_PREPARACION'
-      )
-    );
-
-  }
-
-
   async cambiarMiEstado(
     estado: EstadoRepartidor
   ): Promise<void> {
@@ -316,58 +321,6 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
       }
     } finally {
       this.guardandoEstado.set(false);
-    }
-
-  }
-
-
-  async aceptar(
-    pedidoId: string
-  ): Promise<void> {
-
-    try {
-      await Promise.all([
-        this.service.reloadRepartidorProfile(),
-        this.service.reloadMisEntregas()
-      ]);
-
-      const perfil = this.service.repartidorProfile();
-      const pedido = this.service.pedidos().find(item => item.id === pedidoId);
-      if (!perfil || !pedido || pedido.repartidorId !== perfil.id) {
-        this.service.triggerToast(
-          'WARNING',
-          'Este pedido está asignado a otra cuenta',
-          'Actualizamos tus entregas. Inicia sesión con la cuenta del repartidor que figura en la asignación.'
-        );
-        return;
-      }
-
-      await this.service.aceptarEntrega(pedidoId);
-      await this.service.reloadMisEntregas();
-    } catch (error) {
-      console.error('No se pudo aceptar la entrega:', error);
-      if (error instanceof HttpErrorResponse && error.status === 403) {
-        try {
-          await Promise.all([
-            this.service.reloadRepartidorProfile(),
-            this.service.reloadMisEntregas()
-          ]);
-        } catch (reloadError) {
-          console.error('No se pudo actualizar la bandeja del repartidor:', reloadError);
-        }
-        this.service.triggerToast(
-          'ERROR',
-          'La asignación no coincide con tu cuenta',
-          'Se actualizó tu bandeja. Verifica que hayas iniciado sesión con la cuenta del repartidor asignado al pedido.'
-        );
-        return;
-      }
-
-      this.service.triggerToast(
-        'ERROR',
-        'No se pudo aceptar la entrega',
-        this.service.mensajeError(error, 'Intenta actualizar la bandeja y vuelve a intentarlo.')
-      );
     }
 
   }
@@ -422,7 +375,19 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
       estado
     );
 
+    await this.actualizarMiPosicion(false);
     await this.service.reloadMisEntregas();
+
+    const siguiente = this.entregaActual();
+    if (siguiente) {
+      this.service.triggerToast(
+        'SUCCESS',
+        'Entrega confirmada',
+        `Siguiente parada: pedido #${siguiente.id.slice(-6)} · ${siguiente.direccionEntrega}`
+      );
+    } else {
+      this.service.triggerToast('SUCCESS', 'Entrega confirmada', 'Todas las entregas asignadas han sido completadas.');
+    }
 
   }
 

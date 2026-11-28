@@ -69,7 +69,7 @@ class OsrmServiceTest {
         RepartidorRepository repository = mock(RepartidorRepository.class);
         Repartidor lento = repartidor("lento", -13.16, -74.22);
         Repartidor rapido = repartidor("rapido", -13.17, -74.23);
-        when(repository.findByEstado(EstadoRepartidor.DISPONIBLE))
+        when(repository.findAll())
                 .thenReturn(reactor.core.publisher.Flux.just(lento, rapido));
         OsrmService service = service(HttpStatus.OK, """
                 {"code":"Ok","durations":[[900],[300]],"distances":[[4000],[1200]]}
@@ -83,6 +83,25 @@ class OsrmServiceTest {
                     assertEquals("lento", result.repartidores().get(1).repartidorId());
                 })
                 .verifyComplete();
+    }
+
+    @Test
+    void calculaDuracionVialDeUnaSecuenciaDeParadas() {
+        AtomicReference<String> requestPath = new AtomicReference<>();
+        OsrmService service = service(HttpStatus.OK,
+                "{\"code\":\"Ok\",\"routes\":[{\"duration\":1800,\"distance\":12000}]}",
+                mock(RepartidorRepository.class), requestPath);
+
+        StepVerifier.create(service.calcularDuracionSecuencial(List.of(
+                        new UbicacionDTO(-13.16, -74.22),
+                        new UbicacionDTO(-13.17, -74.23),
+                        new UbicacionDTO(-13.18, -74.24)
+                )))
+                .assertNext(minutos -> assertEquals(30.0, minutos))
+                .verifyComplete();
+
+        assertEquals(true, requestPath.get().contains("-74.22,-13.16;-74.23,-13.17;-74.24,-13.18"));
+        assertEquals(true, requestPath.get().contains("overview=false"));
     }
 
     @Test

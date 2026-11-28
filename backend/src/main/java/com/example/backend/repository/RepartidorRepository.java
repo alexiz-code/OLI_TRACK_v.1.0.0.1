@@ -7,13 +7,17 @@ import com.example.backend.util.Colecciones;
 import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.DocumentReference;
 import com.google.cloud.firestore.DocumentSnapshot;
+import com.google.cloud.firestore.QuerySnapshot;
 import com.google.cloud.firestore.Transaction;
 import org.springframework.stereotype.Repository;
+import org.springframework.beans.factory.annotation.Value;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 @Repository
 public class RepartidorRepository extends FirestoreRepository<Repartidor> {
+    @Value("${app.pedidos.max-entregas-activas-por-repartidor:10}")
+    private int maxEntregasActivas;
 
     public RepartidorRepository(Firestore firestore) {
         super(firestore, Colecciones.REPARTIDORES, Repartidor.class);
@@ -28,12 +32,12 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
         return findByField("estado", estado.name());
     }
 
-    /** Reclama de forma atómica un repartidor libre para impedir asignaciones simultáneas. */
+    /** Reclama de forma atÃ³mica un repartidor libre para impedir asignaciones simultÃ¡neas. */
     public Mono<Repartidor> reclamarDisponible(String repartidorId) {
         return reclamarDisponible(repartidorId, false);
     }
 
-    /** Un supervisor puede asignar explícitamente a un repartidor desconectado. */
+    /** Un supervisor puede asignar explÃ­citamente a un repartidor desconectado. */
     public Mono<Repartidor> reclamarParaAsignacionManual(String repartidorId) {
         return reclamarDisponible(repartidorId, true);
     }
@@ -48,9 +52,39 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             Repartidor repartidor = snapshot.toObject(Repartidor.class);
             boolean estadoAsignable = repartidor != null
                     && (repartidor.getEstado() == EstadoRepartidor.DISPONIBLE
+                    || repartidor.getEstado() == EstadoRepartidor.EN_RUTA
                     || permitirDesconectado && repartidor.getEstado() == EstadoRepartidor.DESCONECTADO);
-            if (repartidor == null || !repartidor.isActivo() || !estadoAsignable || repartidor.getVehiculoId() == null) {
-                throw new IllegalStateException("El repartidor no está activo y disponible");
+            if (repartidor == null || !repartidor.isActivo() || !estadoAsignable
+                    || repartidor.getVehiculoId() == null || repartidor.getVehiculoId().isBlank()) {
+                throw new IllegalStateException("Repartidor no elegible para recibir pedidos.");
+            }
+            QuerySnapshot pedidosSnapshot = transaction.get(firestore.collection(Colecciones.PEDIDOS)
+                    .whereEqualTo("repartidorId", repartidorId)).get();
+            java.util.List<? extends DocumentSnapshot> pedidosActivos = pedidosSnapshot.getDocuments().stream()
+                    .filter(document -> {
+                        String estado = document.getString("estado");
+                        return estado != null && !"ENTREGADO".equals(estado) && !"CANCELADO".equals(estado);
+                    })
+                    .sorted(java.util.Comparator.comparing(document -> document.getDate("creadoEn"),
+                            java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
+                    .toList();
+            if (pedidosActivos.size() >= maxEntregasActivas) {
+                throw new IllegalStateException("El repartidor alcanzó el máximo de entregas activas permitido.");
+            }
+            long ultimaSecuencia = Math.max(0L, repartidor.getUltimaOrdenEntrega());
+            for (DocumentSnapshot pedido : pedidosActivos) {
+                Long orden = pedido.getLong("ordenEntrega");
+                if (orden != null) ultimaSecuencia = Math.max(ultimaSecuencia, orden);
+            }
+            java.util.Map<DocumentReference, java.util.Map<String, Object>> migraciones = new java.util.LinkedHashMap<>();
+            for (DocumentSnapshot pedido : pedidosActivos) {
+                if (pedido.getLong("ordenEntrega") == null) {
+                    ultimaSecuencia = Math.addExact(ultimaSecuencia, 1L);
+                    java.util.Map<String, Object> valores = new java.util.HashMap<>();
+                    valores.put("ordenEntrega", ultimaSecuencia);
+                    valores.put("asignadoEn", pedido.getDate("creadoEn") == null ? new java.util.Date() : pedido.getDate("creadoEn"));
+                    migraciones.put(pedido.getReference(), valores);
+                }
             }
             DocumentReference vehicleRef = firestore.collection(Colecciones.VEHICULOS).document(repartidor.getVehiculoId());
             DocumentSnapshot vehicleSnapshot = transaction.get(vehicleRef).get();
@@ -58,8 +92,14 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                     || !"DISPONIBLE".equals(vehicleSnapshot.getString("estadoOperativo"))) {
                 throw new IllegalStateException("El vehiculo asignado no esta disponible para nuevos pedidos.");
             }
-            transaction.update(ref, "estado", EstadoRepartidor.EN_RUTA.name());
+            long nuevoOrden = Math.addExact(ultimaSecuencia, 1L);
+            migraciones.forEach(transaction::update);
+            transaction.update(ref, java.util.Map.of(
+                    "estado", EstadoRepartidor.EN_RUTA.name(),
+                    "ultimaOrdenEntrega", nuevoOrden
+            ));
             repartidor.setEstado(EstadoRepartidor.EN_RUTA);
+            repartidor.setUltimaOrdenEntrega(nuevoOrden);
             return repartidor;
         }));
     }
@@ -100,7 +140,7 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
         })).then();
     }
 
-    /** Asignación bidireccional y con exclusión por transacción para evitar dobles vehículos. */
+    /** AsignaciÃ³n bidireccional y con exclusiÃ³n por transacciÃ³n para evitar dobles vehÃ­culos. */
     public Mono<Void> asignarVehiculo(String vehiculoId, String repartidorId, String placa, String actorId, String motivo) {
         DocumentReference driverRef = collection().document(repartidorId);
         DocumentReference vehicleRef = firestore.collection(Colecciones.VEHICULOS).document(vehiculoId);
@@ -108,11 +148,11 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
         return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(tx -> {
             DocumentSnapshot driverSnapshot = tx.get(driverRef).get();
             DocumentSnapshot vehicleSnapshot = tx.get(vehicleRef).get();
-            if (!driverSnapshot.exists() || !vehicleSnapshot.exists()) throw new IllegalStateException("Repartidor o vehículo inexistente.");
+            if (!driverSnapshot.exists() || !vehicleSnapshot.exists()) throw new IllegalStateException("Repartidor o vehÃ­culo inexistente.");
             Repartidor driver = driverSnapshot.toObject(Repartidor.class);
             String currentDriver = vehicleSnapshot.getString("repartidorId");
             String currentVehicle = driver.getVehiculoId();
-            if (currentVehicle != null && !currentVehicle.equals(vehiculoId)) throw new IllegalStateException("El repartidor ya tiene otro vehículo asignado.");
+            if (currentVehicle != null && !currentVehicle.equals(vehiculoId)) throw new IllegalStateException("El repartidor ya tiene otro vehÃ­culo asignado.");
             DocumentReference oldVehicleRef = currentVehicle == null ? null : firestore.collection(Colecciones.VEHICULOS).document(currentVehicle);
             DocumentSnapshot oldVehicle = oldVehicleRef == null ? null : tx.get(oldVehicleRef).get();
             DocumentReference previousDriverRef = currentDriver == null || currentDriver.equals(repartidorId) ? null : collection().document(currentDriver);
@@ -127,7 +167,7 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             tx.update(vehicleRef, "repartidorId", repartidorId, "actualizadoEn", new java.util.Date());
             java.util.Map<String, Object> history = new java.util.HashMap<>();
             history.put("vehiculoId", vehiculoId); history.put("tipo", "ASIGNACION");
-            history.put("detalle", "Responsable " + (currentDriver == null ? "" : currentDriver + " → ") + repartidorId + (motivo == null ? "" : ": " + motivo));
+            history.put("detalle", "Responsable " + (currentDriver == null ? "" : currentDriver + " â†’ ") + repartidorId + (motivo == null ? "" : ": " + motivo));
             history.put("responsableId", actorId); history.put("fecha", new java.util.Date());
             tx.set(historyRef, history);
             return null;
@@ -139,7 +179,7 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
         DocumentReference historyRef = firestore.collection(Colecciones.HISTORIAL_VEHICULOS).document();
         return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(tx -> {
             DocumentSnapshot vehicle = tx.get(vehicleRef).get();
-            if (!vehicle.exists()) throw new IllegalStateException("No existe el vehículo.");
+            if (!vehicle.exists()) throw new IllegalStateException("No existe el vehÃ­culo.");
             String driverId = vehicle.getString("repartidorId");
             DocumentReference driverRef = driverId == null ? null : collection().document(driverId);
             DocumentSnapshot driver = driverRef == null ? null : tx.get(driverRef).get();

@@ -243,7 +243,9 @@ public class EntityMapper {
                 model.isEntregaAceptada(),
                 model.getLlegadaEn(),
                 model.getTiempoEstimadoMinutos(),
-                tiempoAtencion(model)
+                tiempoAtencion(model),
+                model.getOrdenEntrega(),
+                model.getAsignadoEn()
         );
     }
 

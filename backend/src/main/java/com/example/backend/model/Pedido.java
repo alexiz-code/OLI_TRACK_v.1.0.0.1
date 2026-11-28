@@ -70,6 +70,15 @@ public class Pedido implements EntidadFirestore {
 
     private Integer tiempoEstimadoMinutos;
 
+    /** Posición persistente de este pedido en la cola del repartidor asignado. */
+    private Long ordenEntrega;
+
+    private Date asignadoEn;
+
+    /** Lease corta para impedir que dos instancias asignen simultáneamente el mismo pedido. */
+    private String asignacionToken;
+    private Date asignacionBloqueadaHasta;
+
     @ServerTimestamp
     private Date creadoEn;
 

@@ -100,10 +100,29 @@ public class OsrmService {
         });
     }
 
+    public Mono<Double> calcularDuracionSecuencial(List<UbicacionDTO> paradas) {
+        if (paradas == null || paradas.size() < 2) {
+            return Mono.error(new ApiException(HttpStatus.BAD_REQUEST, "Se requieren al menos dos puntos para calcular la ruta."));
+        }
+        paradas.forEach(OsrmService::validarCoordenadas);
+        String coordinates = paradas.stream().map(point -> OsrmService.punto(point)).collect(Collectors.joining(";"));
+        String path = "/route/v1/driving/" + coordinates + "?overview=false&steps=false";
+        return get(path).map(response -> {
+            validarRespuestaOk(response, "OSRM no pudo calcular la secuencia de entregas.");
+            JsonNode route = response.path("routes").path(0);
+            if (!route.isObject() || !route.path("duration").isNumber()) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "OSRM devolvió una duración de ruta inválida.");
+            }
+            return route.path("duration").asDouble() / 60.0;
+        });
+    }
+
     public Mono<CompararRepartidoresDTO> compararRepartidores(UbicacionDTO destino) {
         validarCoordenadas(destino);
 
-        return repartidorRepository.findByEstado(EstadoRepartidor.DISPONIBLE)
+        return repartidorRepository.findAll()
+                .filter(repartidor -> repartidor.getEstado() == EstadoRepartidor.DISPONIBLE
+                        || repartidor.getEstado() == EstadoRepartidor.EN_RUTA)
                 .filter(Repartidor::isActivo)
                 .filter(repartidor -> coordenadasValidas(repartidor.getUbicacionActual()))
                 .filterWhen(repartidor -> {

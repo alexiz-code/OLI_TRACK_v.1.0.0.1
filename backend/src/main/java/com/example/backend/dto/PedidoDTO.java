@@ -166,6 +166,8 @@ public class PedidoDTO {
         private Integer tiempoEstimadoMinutos;
         /** Minutos desde la salida a ruta hasta la llegada al destino. */
         private Long tiempoAtencionMinutos;
+        private Long ordenEntrega;
+        private Date asignadoEn;
     }
 
     /** Alertas para el supervisor (HU-048, HU-049). */

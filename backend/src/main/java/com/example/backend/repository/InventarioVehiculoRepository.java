@@ -42,6 +42,12 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
         return ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
             DocumentSnapshot operacion = transaction.get(operacionRef).get();
             if (operacion.exists()) {
+                boolean mismaAsignacion = vehiculoId.equals(operacion.getString("vehiculoId"))
+                        && repartidorId.equals(operacion.getString("repartidorId"))
+                        && "RESERVADA".equals(operacion.getString("estado"));
+                if (!mismaAsignacion) {
+                    throw new IllegalStateException("El pedido ya tiene una reserva activa para otro vehículo o repartidor.");
+                }
                 return null;
             }
             java.util.List<java.util.Map.Entry<String, Integer>> entradas =
@@ -157,6 +163,86 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 transaction.set(stockRef, stock);
             }
             transaction.update(operacionRef, "estado", "ENTREGADA", "actualizadoEn", new Date());
+            return null;
+        })).then();
+    }
+
+    public Mono<Void> reasignarReservaPedido(String pedidoId, String repartidorAnteriorId,
+                                              String nuevoRepartidorId, long nuevoOrden) {
+        DocumentReference operacionRef = firestore.collection(Colecciones.RESERVAS_STOCK).document(pedidoId);
+        DocumentReference pedidoRef = firestore.collection(Colecciones.PEDIDOS).document(pedidoId);
+        return ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot operacion = transaction.get(operacionRef).get();
+            DocumentSnapshot pedido = transaction.get(pedidoRef).get();
+            if (!operacion.exists() || !pedido.exists() || !"RESERVADA".equals(operacion.getString("estado"))) {
+                throw new IllegalStateException("No existe una reserva activa para reasignar.");
+            }
+            if (!repartidorAnteriorId.equals(pedido.getString("repartidorId"))) {
+                throw new IllegalStateException("La asignación del pedido cambió; actualiza e inténtalo nuevamente.");
+            }
+            String vehiculoAnteriorId = operacion.getString("vehiculoId");
+            String vehiculoNuevoId;
+            DocumentReference nuevoRepartidorRef = firestore.collection(Colecciones.REPARTIDORES)
+                    .document(nuevoRepartidorId);
+            DocumentSnapshot nuevoRepartidor = transaction.get(nuevoRepartidorRef).get();
+            if (!nuevoRepartidor.exists() || !Boolean.TRUE.equals(nuevoRepartidor.getBoolean("activo"))) {
+                throw new IllegalStateException("El nuevo repartidor no está activo.");
+            }
+            vehiculoNuevoId = nuevoRepartidor.getString("vehiculoId");
+            if (vehiculoNuevoId == null || vehiculoNuevoId.isBlank() || vehiculoNuevoId.equals(vehiculoAnteriorId)) {
+                throw new IllegalStateException("El nuevo repartidor no tiene otro vehículo disponible.");
+            }
+            DocumentReference vehiculoNuevoRef = firestore.collection(Colecciones.VEHICULOS).document(vehiculoNuevoId);
+            DocumentSnapshot vehiculoNuevo = transaction.get(vehiculoNuevoRef).get();
+            if (!vehiculoNuevo.exists() || !Boolean.TRUE.equals(vehiculoNuevo.getBoolean("activo"))
+                    || !"DISPONIBLE".equals(vehiculoNuevo.getString("estadoOperativo"))
+                    || !nuevoRepartidorId.equals(vehiculoNuevo.getString("repartidorId"))) {
+                throw new IllegalStateException("El vehículo del nuevo repartidor no está operativo o no coincide con su asignación.");
+            }
+            Object cantidadesValor = operacion.get("cantidades");
+            if (!(cantidadesValor instanceof java.util.Map<?, ?> cantidades)) {
+                throw new IllegalStateException("La reserva del pedido no contiene cantidades válidas.");
+            }
+            java.util.Map<String, Integer> productos = new java.util.LinkedHashMap<>();
+            java.util.Map<String, InventarioVehiculo> stockOrigen = new java.util.LinkedHashMap<>();
+            java.util.Map<String, InventarioVehiculo> stockDestino = new java.util.LinkedHashMap<>();
+            for (java.util.Map.Entry<?, ?> entry : cantidades.entrySet()) {
+                String productoId = String.valueOf(entry.getKey());
+                int cantidad = ((Number) entry.getValue()).intValue();
+                DocumentReference origenRef = collection().document(vehiculoAnteriorId + "_" + productoId);
+                DocumentReference destinoRef = collection().document(vehiculoNuevoId + "_" + productoId);
+                DocumentSnapshot origenSnapshot = transaction.get(origenRef).get();
+                DocumentSnapshot destinoSnapshot = transaction.get(destinoRef).get();
+                if (!origenSnapshot.exists() || !destinoSnapshot.exists()) {
+                    throw new IllegalStateException("Falta el stock de un producto para completar la reasignación.");
+                }
+                InventarioVehiculo origen = origenSnapshot.toObject(InventarioVehiculo.class);
+                InventarioVehiculo destino = destinoSnapshot.toObject(InventarioVehiculo.class);
+                if (origen == null || origen.getReservado() < cantidad
+                        || destino == null || destino.getDisponible() < cantidad) {
+                    throw new IllegalStateException("El vehículo de destino no tiene stock disponible suficiente.");
+                }
+                productos.put(productoId, cantidad);
+                stockOrigen.put(productoId, origen);
+                stockDestino.put(productoId, destino);
+            }
+            java.util.Date ahora = new java.util.Date();
+            for (String productoId : productos.keySet()) {
+                int cantidad = productos.get(productoId);
+                InventarioVehiculo origen = stockOrigen.get(productoId);
+                origen.setReservado(origen.getReservado() - cantidad);
+                origen.setActualizadoEn(ahora);
+                transaction.set(collection().document(vehiculoAnteriorId + "_" + productoId), origen);
+                InventarioVehiculo destino = stockDestino.get(productoId);
+                destino.setReservado(destino.getReservado() + cantidad);
+                destino.setRepartidorId(nuevoRepartidorId);
+                destino.setActualizadoEn(ahora);
+                transaction.set(collection().document(vehiculoNuevoId + "_" + productoId), destino);
+            }
+            transaction.update(operacionRef, "vehiculoId", vehiculoNuevoId,
+                    "repartidorId", nuevoRepartidorId, "actualizadoEn", ahora);
+            transaction.update(pedidoRef, "repartidorId", nuevoRepartidorId,
+                    "ordenEntrega", nuevoOrden, "asignadoEn", ahora, "entregaAceptada", true);
             return null;
         })).then();
     }

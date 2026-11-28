@@ -57,6 +57,8 @@ export interface Pedido {
   llegadaEn?: string;
   tiempoEstimadoMinutos?: number;
   tiempoAtencionMinutos?: number;
+  ordenEntrega?: number;
+  asignadoEn?: string;
 }
 
 export interface PedidoCrearRequest {

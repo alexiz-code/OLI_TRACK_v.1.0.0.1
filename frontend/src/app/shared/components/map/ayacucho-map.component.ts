@@ -681,10 +681,24 @@ private async initMap(): Promise<void> {
   }
 
   private renderRutas(): void {
-    const pedidosActivos = this.pedidos().filter(pedido =>
+    const todosLosPedidosActivos = this.pedidos().filter(pedido =>
       !!pedido.repartidorId &&
       ['PENDIENTE', 'CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO'].includes(pedido.estado)
     );
+    const gruposPorRepartidor = new Map<string, typeof todosLosPedidosActivos>();
+    for (const pedido of todosLosPedidosActivos) {
+      const grupo = gruposPorRepartidor.get(pedido.repartidorId!) ?? [];
+      grupo.push(pedido);
+      gruposPorRepartidor.set(pedido.repartidorId!, grupo);
+    }
+    const pedidosActivos = [...gruposPorRepartidor.values()].map(grupo => {
+      const ordenados = [...grupo].sort((a, b) =>
+        (a.ordenEntrega ?? Number.MAX_SAFE_INTEGER) -
+          (b.ordenEntrega ?? Number.MAX_SAFE_INTEGER) ||
+        new Date(a.creadoEn).getTime() - new Date(b.creadoEn).getTime()
+      );
+      return ordenados.find(pedido => pedido.estado === 'EN_CAMINO') ?? ordenados[0];
+    });
     const idsActivos = new Set(pedidosActivos.map(pedido => pedido.id));
 
     for (const [pedidoId, state] of this.rutasPedidos) {

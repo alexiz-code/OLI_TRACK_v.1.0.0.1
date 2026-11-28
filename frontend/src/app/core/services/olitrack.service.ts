@@ -1634,16 +1634,6 @@ async reloadClienteProfile(): Promise<void> {
     );
   }
 
-  async aceptarEntrega(
-    pedidoId: string
-  ): Promise<void> {
-
-    await this.patchPedido(
-      pedidoId,
-      '/aceptar'
-    );
-  }
-
   async registrarLlegada(
     pedidoId: string
   ): Promise<void> {
