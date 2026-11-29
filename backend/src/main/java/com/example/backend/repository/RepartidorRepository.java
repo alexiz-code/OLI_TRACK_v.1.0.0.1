@@ -21,8 +21,6 @@ import reactor.core.publisher.Mono;
 
 @Repository
 public class RepartidorRepository extends FirestoreRepository<Repartidor> {
-    @Value("${app.pedidos.max-entregas-activas-por-repartidor:10}")
-    private int maxEntregasActivas;
     @Value("${app.pedidos.gps-max-age-minutes:10}")
     private long gpsMaxAgeMinutes = 10;
 
@@ -45,8 +43,7 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             if (!snapshot.exists()) return false;
             Repartidor repartidor = snapshot.toObject(Repartidor.class);
             if (repartidor == null || !repartidor.isActivo()
-                    || (repartidor.getEstado() != EstadoRepartidor.DISPONIBLE
-                    && repartidor.getEstado() != EstadoRepartidor.EN_RUTA)
+                    || repartidor.getEstado() != EstadoRepartidor.DISPONIBLE
                     || repartidor.getVehiculoId() == null || repartidor.getVehiculoId().isBlank()
                     || repartidor.getUsuarioId() == null || repartidor.getUsuarioId().isBlank()
                     || !GpsElegibilidad.ubicacionReciente(repartidor.getUbicacionActual(), gpsMaxAgeMinutes)) {
@@ -70,7 +67,7 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                 String estado = document.getString("estado");
                 return estado != null && !"ENTREGADO".equals(estado) && !"CANCELADO".equals(estado);
             }).count();
-            return activos < maxEntregasActivas;
+            return activos == 0;
         }));
     }
 
@@ -81,15 +78,15 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
 
     /** Reclama de forma atÃ³mica un repartidor libre para impedir asignaciones simultÃ¡neas. */
     public Mono<Repartidor> reclamarDisponible(String repartidorId) {
-        return reclamarDisponible(repartidorId, false);
+        return reclamarDisponibleValidado(repartidorId);
     }
 
     /** Un supervisor puede asignar explÃ­citamente a un repartidor desconectado. */
     public Mono<Repartidor> reclamarParaAsignacionManual(String repartidorId) {
-        return reclamarDisponible(repartidorId, true);
+        return reclamarDisponibleValidado(repartidorId);
     }
 
-    private Mono<Repartidor> reclamarDisponible(String repartidorId, boolean permitirDesconectado) {
+    private Mono<Repartidor> reclamarDisponibleValidado(String repartidorId) {
         DocumentReference ref = collection().document(repartidorId);
         return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
             DocumentSnapshot snapshot = transaction.get(ref).get();
@@ -98,15 +95,13 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             }
             Repartidor repartidor = snapshot.toObject(Repartidor.class);
             boolean estadoAsignable = repartidor != null
-                    && (repartidor.getEstado() == EstadoRepartidor.DISPONIBLE
-                    || repartidor.getEstado() == EstadoRepartidor.EN_RUTA
-                    || permitirDesconectado && repartidor.getEstado() == EstadoRepartidor.DESCONECTADO);
+                    && repartidor.getEstado() == EstadoRepartidor.DISPONIBLE;
             if (repartidor == null || !repartidor.isActivo() || !estadoAsignable
                     || repartidor.getVehiculoId() == null || repartidor.getVehiculoId().isBlank()
                     || repartidor.getUsuarioId() == null || repartidor.getUsuarioId().isBlank()) {
                 throw new IllegalStateException("Repartidor no elegible para recibir pedidos.");
             }
-            if (!permitirDesconectado && !GpsElegibilidad.ubicacionReciente(
+            if (!GpsElegibilidad.ubicacionReciente(
                     repartidor.getUbicacionActual(), gpsMaxAgeMinutes)) {
                 throw new IllegalStateException("La ubicación GPS del repartidor no es válida o está desactualizada.");
             }
@@ -126,9 +121,9 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                     .sorted(java.util.Comparator.comparing(document -> document.getDate("creadoEn"),
                             java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
                     .toList();
-            if (pedidosActivos.size() >= maxEntregasActivas) {
+            if (!pedidosActivos.isEmpty()) {
                 throw new com.example.backend.exception.AsignacionPendienteException(
-                        "CAPACIDAD_AGOTADA", "El repartidor alcanzó el máximo de entregas activas permitido.");
+                        "VEHICULO_OCUPADO", "El vehículo aún tiene una entrega u obligación activa.");
             }
             long ultimaSecuencia = Math.max(0L, repartidor.getUltimaOrdenEntrega());
             for (DocumentSnapshot pedido : pedidosActivos) {

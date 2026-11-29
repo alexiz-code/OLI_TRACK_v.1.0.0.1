@@ -40,6 +40,8 @@ public class VehiculoService {
     private final PedidoRepository pedidoRepository;
     private final Storage storage;
     private final String storageBucketName;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher eventPublisher;
 
     public VehiculoService(VehiculoRepository vehiculoRepository,
                            InventarioVehiculoRepository inventarioRepository,
@@ -103,7 +105,12 @@ public class VehiculoService {
                     v.setEstadoOperativo(estado); v.setActivo(!"INACTIVO".equals(estado)); v.setActualizadoEn(new Date());
                     String detalle = request.getMotivo() == null ? estado : estado + ": " + request.getMotivo();
                     return vehiculoRepository.save(v).flatMap(guardado -> registrarHistorial(id, "CAMBIO_ESTADO", detalle, actual.getUid()).thenReturn(mapVehiculo(guardado)));
-                })));
+                })))
+                .doOnSuccess(response -> {
+                    if (eventPublisher != null && "DISPONIBLE".equals(estado)) {
+                        eventPublisher.publishEvent(new ReevaluarColaPedidosEvent("VEHICULO_HABILITADO"));
+                    }
+                });
     }
 
     public Mono<VehiculoDTO.Response> asignarRepartidor(String vehiculoId, VehiculoDTO.AsignacionRequest request) {
@@ -266,7 +273,11 @@ public class VehiculoService {
                                         || error instanceof IllegalArgumentException,
                                 error -> new com.example.backend.exception.OperacionInvalidaException(
                                         error.getMessage()
-                                )));
+                                )))
+                .doOnSuccess(transferencia -> {
+                    if (eventPublisher != null) eventPublisher.publishEvent(
+                            new ReevaluarColaPedidosEvent("STOCK_VEHICULO_CARGADO"));
+                });
     }
 
     public Mono<InventarioVehiculo> devolver(String vehiculoId, VehiculoDTO.CargaRequest request) {

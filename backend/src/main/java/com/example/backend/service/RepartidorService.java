@@ -34,6 +34,8 @@ public class RepartidorService {
     private final EntityMapper mapper;
     @org.springframework.beans.factory.annotation.Autowired
     private VehiculoRepository vehiculoRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher eventPublisher;
 
     public RepartidorService(RepartidorRepository repartidorRepository, UsuarioRepository usuarioRepository,
                              ClienteRepository clienteRepository, PedidoRepository pedidoRepository,
@@ -279,6 +281,10 @@ public class RepartidorService {
                     }
                     return repartidorRepository.actualizarUbicacion(id, mapper.toModel(ubicacion))
                             .then(repartidorRepository.iniciarSiguienteEntrega(id))
+                            .doOnSuccess(ignored -> {
+                                if (eventPublisher != null) eventPublisher.publishEvent(
+                                        new ReevaluarColaPedidosEvent("GPS_ACTUALIZADO"));
+                            })
                             .then(repartidorRepository.findById(id));
                 })
                 .map(mapper::toDTO);

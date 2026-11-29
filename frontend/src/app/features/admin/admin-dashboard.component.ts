@@ -309,9 +309,7 @@ export class AdminDashboardComponent {
         .pedidos()
         .filter(
           pedido =>
-            pedido.estado === 'PENDIENTE' ||
-            pedido.estado === 'CONFIRMADO' ||
-            pedido.estado === 'EN_PREPARACION'
+            pedido.estado === 'PENDIENTE'
         )
         .length
     );
@@ -327,6 +325,18 @@ export class AdminDashboardComponent {
         .length
     );
 
+  readonly pedidosConfirmados = computed(() =>
+    this.service.pedidos().filter(pedido => pedido.estado === 'CONFIRMADO').length
+  );
+
+  readonly pedidosEnPreparacion = computed(() =>
+    this.service.pedidos().filter(pedido => pedido.estado === 'EN_PREPARACION').length
+  );
+
+  readonly pedidosCancelados = computed(() =>
+    this.service.pedidos().filter(pedido => pedido.estado === 'CANCELADO').length
+  );
+
   readonly pedidosEntregados =
     computed(() =>
       this.service
@@ -336,6 +346,11 @@ export class AdminDashboardComponent {
             pedido.estado === 'ENTREGADO'
         )
         .length
+    );
+
+  readonly pedidosFallidos =
+    computed(() =>
+      this.service.pedidos().filter(pedido => pedido.estado === 'ENTREGA_FALLIDA').length
     );
 
   readonly productosActivos =

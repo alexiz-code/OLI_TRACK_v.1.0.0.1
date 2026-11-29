@@ -91,7 +91,7 @@
           <section class="space-y-6">
 
             <div
-              class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+              class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7"
             >
 
               <div
@@ -402,12 +402,24 @@
                 class="rounded-2xl bg-white p-5 shadow-sm border border-slate-200"
               >
                 <p class="text-sm text-slate-500">
-                  Pendientes
+                  Pendientes (en cola)
                 </p>
 
                 <p class="mt-2 text-3xl font-bold text-amber-600">
                   {{ pedidosPendientes() }}
                 </p>
+              </div>
+
+              <div
+                class="rounded-2xl bg-white p-5 shadow-sm border border-slate-200"
+              >
+                <p class="text-sm text-slate-500">Confirmados</p>
+                <p class="mt-2 text-3xl font-bold text-indigo-600">{{ pedidosConfirmados() }}</p>
+              </div>
+
+              <div class="rounded-2xl bg-white p-5 shadow-sm border border-slate-200">
+                <p class="text-sm text-slate-500">En preparación</p>
+                <p class="mt-2 text-3xl font-bold text-violet-600">{{ pedidosEnPreparacion() }}</p>
               </div>
 
               <div
@@ -432,6 +444,16 @@
                 <p class="mt-2 text-3xl font-bold text-emerald-600">
                   {{ pedidosEntregados() }}
                 </p>
+              </div>
+
+              <div class="rounded-2xl bg-white p-5 shadow-sm border border-slate-200">
+                <p class="text-sm text-slate-500">Entregas fallidas</p>
+                <p class="mt-2 text-3xl font-bold text-red-600">{{ pedidosFallidos() }}</p>
+              </div>
+
+              <div class="rounded-2xl bg-white p-5 shadow-sm border border-slate-200">
+                <p class="text-sm text-slate-500">Cancelados</p>
+                <p class="mt-2 text-3xl font-bold text-slate-500">{{ pedidosCancelados() }}</p>
               </div>
 
             </div>

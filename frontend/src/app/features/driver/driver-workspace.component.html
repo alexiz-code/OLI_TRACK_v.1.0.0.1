@@ -304,6 +304,20 @@
               class="pt-2 flex items-center gap-2 flex-wrap"
             >
 
+              @if (p.estado === 'ENTREGA_FALLIDA') {
+                <div class="w-full rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs text-orange-800">
+                  Esta entrega requiere resolución y mantiene ocupada la moto. Puedes reanudarla cuando estés listo.
+                </div>
+                <button
+                  type="button"
+                  (click)="cambiarEstado(p.id, 'EN_CAMINO')"
+                  [disabled]="guardandoEstado()"
+                  class="flex-1 rounded-xl bg-orange-600 py-2.5 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  Reintentar entrega
+                </button>
+              }
+
               <!-- PASO 3: MARCAR LLEGADA -->
 
               <button

@@ -2,6 +2,7 @@ package com.example.backend.repository;
 
 import com.example.backend.model.EstadoPedido;
 import com.example.backend.model.Pedido;
+import com.example.backend.model.HistorialEstado;
 import com.example.backend.util.Colecciones;
 import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.DocumentReference;
@@ -39,6 +40,48 @@ public class PedidoRepository extends FirestoreRepository<Pedido> {
 
     public Flux<Pedido> findByEstado(EstadoPedido estado) {
         return findByField("estado", estado.name());
+    }
+
+    /** Registra una sola llegada aunque el cliente repita la petición o existan instancias concurrentes. */
+    public Mono<Boolean> registrarLlegada(String pedidoId, String uid) {
+        DocumentReference ref = collection().document(pedidoId);
+        return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot snapshot = transaction.get(ref).get();
+            if (!snapshot.exists() || !EstadoPedido.EN_CAMINO.name().equals(snapshot.getString("estado"))) {
+                throw new IllegalStateException("El pedido ya no está en camino.");
+            }
+            if (snapshot.getDate("llegadaEn") != null) return false;
+            Pedido pedido = snapshot.toObject(Pedido.class);
+            java.util.List<HistorialEstado> historial = pedido.getHistorialEstados() == null
+                    ? new java.util.ArrayList<>() : new java.util.ArrayList<>(pedido.getHistorialEstados());
+            java.util.Date ahora = new java.util.Date();
+            historial.add(new HistorialEstado(EstadoPedido.EN_CAMINO, ahora, uid, "El repartidor llegó al destino"));
+            transaction.update(ref, "llegadaEn", ahora, "historialEstados", historial);
+            return true;
+        }));
+    }
+
+    /** Lease distribuido para que varias instancias no recorran la cola FIFO en paralelo. */
+    public Mono<Boolean> iniciarLeaseCola(String token) {
+        DocumentReference ref = firestore.collection(Colecciones.BLOQUEOS_OPERATIVOS).document("cola-pedidos");
+        return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot snapshot = transaction.get(ref).get();
+            Date ahora = new Date();
+            Date hasta = snapshot.exists() ? snapshot.getDate("hasta") : null;
+            if (hasta != null && hasta.after(ahora)) return false;
+            transaction.set(ref, Map.of("token", token,
+                    "hasta", new Date(ahora.getTime() + 150_000L), "actualizadoEn", ahora));
+            return true;
+        }));
+    }
+
+    public Mono<Void> liberarLeaseCola(String token) {
+        DocumentReference ref = firestore.collection(Colecciones.BLOQUEOS_OPERATIVOS).document("cola-pedidos");
+        return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot snapshot = transaction.get(ref).get();
+            if (snapshot.exists() && token.equals(snapshot.getString("token"))) transaction.delete(ref);
+            return null;
+        })).then();
     }
 
     /** Crea el pedido y reserva un número legible en la misma transacción. */

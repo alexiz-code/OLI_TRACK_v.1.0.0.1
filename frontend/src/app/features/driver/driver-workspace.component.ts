@@ -341,7 +341,7 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
 
   async cambiarEstado(
     pedidoId: string,
-    estado: 'ENTREGADO'
+    estado: 'ENTREGADO' | 'EN_CAMINO'
   ): Promise<void> {
 
     await this.service.changeOrderStatus(
@@ -349,8 +349,14 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
       estado
     );
 
-    await this.actualizarMiPosicion(false);
     await this.service.reloadMisEntregas();
+
+    if (estado === 'EN_CAMINO') {
+      this.service.triggerToast('SUCCESS', 'Entrega reanudada', 'El pedido volvió a estar en camino.');
+      return;
+    }
+
+    await this.actualizarMiPosicion(false);
 
     const siguiente = this.entregaActual();
     if (siguiente) {

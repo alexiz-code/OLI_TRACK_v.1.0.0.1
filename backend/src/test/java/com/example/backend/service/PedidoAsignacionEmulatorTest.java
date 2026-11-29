@@ -9,6 +9,7 @@ import com.example.backend.mapper.EntityMapper;
 import com.example.backend.model.ConfiguracionEmpresa;
 import com.example.backend.model.EstadoPedido;
 import com.example.backend.model.MetodoPago;
+import com.example.backend.model.Pedido;
 import com.example.backend.model.Producto;
 import com.example.backend.repository.ClienteRepository;
 import com.example.backend.repository.DetallePedidoRepository;
@@ -39,7 +40,9 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -67,7 +70,6 @@ class PedidoAsignacionEmulatorTest {
         pedidos = new PedidoRepository(firestore);
         detalles = new DetallePedidoRepository(firestore);
         repartidores = new RepartidorRepository(firestore);
-        ReflectionTestUtils.setField(repartidores, "maxEntregasActivas", 10);
         vehiculos = new VehiculoRepository(firestore);
         inventarioVehiculo = new InventarioVehiculoRepository(firestore);
     }
@@ -75,6 +77,32 @@ class PedidoAsignacionEmulatorTest {
     @AfterAll
     void cerrarEmulador() throws Exception {
         if (firestore != null) firestore.close();
+    }
+
+    @Test
+    void leaseDistribuidoImpideProcesarLaColaEnDosInstancias() {
+        String token = UUID.randomUUID().toString();
+        assertTrue(pedidos.iniciarLeaseCola(token).block());
+        assertFalse(pedidos.iniciarLeaseCola(UUID.randomUUID().toString()).block());
+        pedidos.liberarLeaseCola(token).block();
+        String segundoToken = UUID.randomUUID().toString();
+        assertTrue(pedidos.iniciarLeaseCola(segundoToken).block());
+        pedidos.liberarLeaseCola(segundoToken).block();
+    }
+
+    @Test
+    void llegadaSeRegistraUnaSolaVez() throws Exception {
+        String id = "arrival-" + suffix;
+        Pedido pedido = new Pedido();
+        pedido.setId(id);
+        pedido.setEstado(EstadoPedido.EN_CAMINO);
+        firestore.collection(Colecciones.PEDIDOS).document(id).set(pedido).get();
+
+        assertTrue(pedidos.registrarLlegada(id, "driver-uid").block());
+        assertFalse(pedidos.registrarLlegada(id, "driver-uid").block());
+        Pedido guardado = pedidos.findById(id).block();
+        assertNotNull(guardado.getLlegadaEn());
+        assertEquals(1, guardado.getHistorialEstados().size());
     }
 
     @Test

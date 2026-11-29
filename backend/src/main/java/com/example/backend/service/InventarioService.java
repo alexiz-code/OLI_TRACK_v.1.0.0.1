@@ -23,6 +23,8 @@ public class InventarioService {
     private final ProductoRepository productoRepository;
     private final KardexRepository kardexRepository;
     private final EntityMapper mapper;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher eventPublisher;
 
     public InventarioService(InventarioRepository inventarioRepository, ProductoRepository productoRepository,
                               KardexRepository kardexRepository, EntityMapper mapper) {
@@ -92,7 +94,11 @@ public class InventarioService {
     /** Devuelve stock al inventario (por ejemplo al cancelar un pedido) y deja línea de Kardex. */
     public Mono<Void> reponerPorProducto(String productoId, int cantidad, String motivo) {
         return inventarioRepository.aplicarMovimientoPedido("reposicion-manual-" + UUID.randomUUID(),
-                Map.of(productoId, cantidad), false, motivo);
+                Map.of(productoId, cantidad), false, motivo)
+                .doOnSuccess(ignored -> {
+                    if (eventPublisher != null) eventPublisher.publishEvent(
+                            new ReevaluarColaPedidosEvent("INVENTARIO_PLANTA_REPUESTO"));
+                });
     }
 
     /** Descuenta stock de forma transaccional y deja una línea de Kardex. */

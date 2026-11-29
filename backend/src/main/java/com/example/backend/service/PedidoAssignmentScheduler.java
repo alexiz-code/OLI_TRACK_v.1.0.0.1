@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.context.event.EventListener;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
@@ -34,6 +35,13 @@ public class PedidoAssignmentScheduler {
     /** Permite disparar el mismo trabajo desde Cloud Scheduler sin crear otro flujo de asignación. */
     public Mono<Void> iniciarReintentoExterno() {
         return iniciarReintento("cloud-scheduler");
+    }
+
+    @EventListener
+    public void reevaluarTrasCambioDeElegibilidad(ReevaluarColaPedidosEvent event) {
+        pedidoService.reevaluarColaPendientePorEvento().subscribe(
+                ignored -> { },
+                error -> log.error("Falló la reevaluación de la cola por evento motivo={}", event.motivo(), error));
     }
 
     private synchronized Mono<Void> iniciarReintento(String origen) {

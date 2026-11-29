@@ -712,8 +712,7 @@ public class PedidoService {
                             new java.util.concurrent.atomic.AtomicReference<>();
                     return repartidorService.sincronizarEstados()
                             .thenMany(repartidorRepository.findAll()
-                                    .filter(repartidor -> repartidor.getEstado() == EstadoRepartidor.DISPONIBLE
-                                            || repartidor.getEstado() == EstadoRepartidor.EN_RUTA))
+                                    .filter(repartidor -> repartidor.getEstado() == EstadoRepartidor.DISPONIBLE))
                             .filter(Repartidor::isActivo)
                             .filter(repartidor -> GpsElegibilidad.ubicacionReciente(
                                     repartidor.getUbicacionActual(), gpsMaxAgeMinutes))
@@ -838,6 +837,32 @@ public class PedidoService {
     }
 
     public Mono<Void> asignarPedidosSinRepartidor() {
+        return asignarPedidosSinRepartidor(false);
+    }
+
+    /** Reevalúa sin backoff después de que un evento real libera una moto. */
+    public Mono<Void> reevaluarColaPendientePorEvento() {
+        return asignarPedidosSinRepartidor(true);
+    }
+
+    private Mono<Void> asignarPedidosSinRepartidor(boolean ignorarBackoff) {
+        String token = UUID.randomUUID().toString();
+        return pedidoRepository.iniciarLeaseCola(token)
+                .flatMap(adquirido -> {
+                    if (!adquirido) return Mono.empty();
+                    return procesarColaPendiente(ignorarBackoff)
+                            .timeout(Duration.ofSeconds(120))
+                            .then(pedidoRepository.liberarLeaseCola(token))
+                            .onErrorResume(error -> pedidoRepository.liberarLeaseCola(token)
+                                    .onErrorResume(liberacion -> {
+                                        log.error("No se pudo liberar el lease de la cola de pedidos", liberacion);
+                                        return Mono.empty();
+                                    })
+                                    .then(Mono.error(error)));
+                });
+    }
+
+    private Mono<Void> procesarColaPendiente(boolean ignorarBackoff) {
         Date ahora = new Date();
         return pedidoRepository.findAll()
                 .filter(pedido -> !StringUtils.hasText(pedido.getRepartidorId()))
@@ -845,10 +870,17 @@ public class PedidoService {
                         || pedido.getEstado() == EstadoPedido.CONFIRMADO
                         || pedido.getEstado() == EstadoPedido.EN_PREPARACION)
                 .filter(pedido -> !"REQUIERE_REVISION".equals(pedido.getEstadoAsignacion()))
-                .filter(pedido -> pedido.getProximoIntentoAsignacion() == null
+                .filter(pedido -> ignorarBackoff || pedido.getProximoIntentoAsignacion() == null
                         || !pedido.getProximoIntentoAsignacion().after(ahora))
                 .filter(pedido -> coordenadasValidas(pedido.getUbicacionEntrega()))
-                .flatMap(pedido -> asignarRepartidorAutomatico(pedido.getId())
+                .collectList()
+                .flatMapMany(pedidos -> {
+                    pedidos.sort(Comparator.comparing(Pedido::getCreadoEn,
+                                    Comparator.nullsLast(Comparator.naturalOrder()))
+                            .thenComparing(Pedido::getId, Comparator.nullsLast(Comparator.naturalOrder())));
+                    return Flux.fromIterable(pedidos);
+                })
+                .concatMap(pedido -> asignarRepartidorAutomatico(pedido.getId())
                         .timeout(Duration.ofMillis(Math.max(1000L, timeoutReintentoPorPedidoMs)))
                         .onErrorResume(error -> {
                             log.warn("No se pudo reintentar la asignación del pedido {}", pedido.getId(), error);
@@ -859,7 +891,7 @@ public class PedidoService {
                                         return Mono.empty();
                                     })
                                     .then(Mono.<PedidoDTO.Response>empty());
-                        }), 3)
+                        }))
                 .then();
     }
 
@@ -941,15 +973,18 @@ public class PedidoService {
     public Mono<PedidoDTO.Response> cambiarEstado(String pedidoId, EstadoPedido nuevoEstado, String comentario) {
         return uidActual()
                 .flatMap(uid -> buscar(pedidoId)
-                        .flatMap(pedido -> validarTransicion(pedido, nuevoEstado))
-                        .doOnNext(pedido -> agregarHistorial(pedido, nuevoEstado, uid, comentario))
-                        .flatMap(pedido -> aplicarEfectosSecundarios(pedido, nuevoEstado))
-                        .flatMap(pedido -> notificarCliente(
-                                pedido,
-                                "Actualización de tu pedido",
-                                "Tu pedido #" + corto(pedido.getId()) + " ahora está " + nuevoEstado.name()
-                        ).thenReturn(pedido))
-                        .flatMap(this::enriquecer));
+                        .flatMap(pedido -> {
+                            if (pedido.getEstado() == nuevoEstado) return enriquecer(pedido);
+                            return validarTransicion(pedido, nuevoEstado)
+                                    .doOnNext(actualizado -> agregarHistorial(actualizado, nuevoEstado, uid, comentario))
+                                    .flatMap(actualizado -> aplicarEfectosSecundarios(actualizado, nuevoEstado))
+                                    .flatMap(actualizado -> notificarCliente(
+                                            actualizado,
+                                            "Actualizacion de tu pedido",
+                                            "Tu pedido #" + corto(actualizado.getId()) + " ahora esta " + nuevoEstado.name()
+                                    ).thenReturn(actualizado))
+                                    .flatMap(this::enriquecer);
+                        }));
     }
 
     public Mono<PedidoDTO.Response> validar(String pedidoId) {
@@ -1120,6 +1155,12 @@ public class PedidoService {
                     return efectos
                             .then(nuevoEstado == EstadoPedido.ENTREGADO
                                     ? repartidorRepository.iniciarSiguienteEntrega(guardado.getRepartidorId())
+                                            .then(reevaluarColaPendientePorEvento()
+                                                    .onErrorResume(error -> {
+                                                        log.error("La entrega {} se completó, pero falló la reevaluación inmediata de la cola",
+                                                                guardado.getId(), error);
+                                                        return Mono.empty();
+                                                    }))
                                             .then(notificarSiguienteEntrega(guardado.getRepartidorId()))
                                     : Mono.empty())
                             .thenReturn(guardado);
@@ -1251,23 +1292,16 @@ public class PedidoService {
                                         "Solo puedes marcar llegada en un pedido EN_CAMINO"
                                 ));
                             }
-
-                            pedido.setLlegadaEn(new Date());
-                            agregarHistorial(
-                                    pedido,
-                                    pedido.getEstado(),
-                                    uid,
-                                    "El repartidor llegó al destino"
-                            );
-
-                            return pedidoRepository.save(pedido)
-                                    .flatMap(p -> notificarCliente(
-                                            p,
-                                            "Tu repartidor llegó",
-                                            "Tu pedido #" + corto(p.getId()) + " está en la puerta."
-                                    ).thenReturn(p));
-                        })))
-                .flatMap(this::enriquecer);
+                            return pedidoRepository.registrarLlegada(pedidoId, uid)
+                                    .onErrorMap(IllegalStateException.class,
+                                            error -> new OperacionInvalidaException(error.getMessage()))
+                                    .flatMap(registrada -> pedidoRepository.findById(pedidoId)
+                                            .flatMap(actual -> (registrada
+                                                    ? notificarCliente(actual, "Tu repartidor llego",
+                                                            "Tu pedido #" + corto(actual.getId()) + " esta en la puerta.")
+                                                    : Mono.empty())
+                                                    .then(enriquecer(actual))));
+                        })));
     }
 
     public Mono<PedidoDTO.Response> registrarEntregaFallida(String pedidoId,

@@ -17,9 +17,12 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.util.Date;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfSystemProperty(named = "firestore.emulator.host", matches = ".+")
@@ -39,6 +42,30 @@ class RepartidorQueueEmulatorTest {
 
     @AfterAll
     void cerrarFirestore() throws Exception { if (firestore != null) firestore.close(); }
+
+    @Test
+    void rechazaAsignacionMientrasLaMotoTieneUnaEntregaActiva() throws Exception {
+        String driverId = "busy-driver-" + suffix;
+        String userId = "busy-user-" + suffix;
+        String vehicleId = "busy-vehicle-" + suffix;
+        String orderId = "busy-order-" + suffix;
+        Repartidor driver = new Repartidor();
+        driver.setId(driverId); driver.setUsuarioId(userId); driver.setVehiculoId(vehicleId);
+        driver.setActivo(true); driver.setEstado(EstadoRepartidor.DISPONIBLE);
+        driver.setUbicacionActual(new Ubicacion(-13.16, -74.22));
+        firestore.collection(Colecciones.REPARTIDORES).document(driverId).set(driver).get();
+        firestore.collection(Colecciones.USUARIOS).document(userId)
+                .set(Map.of("activo", true, "rol", "REPARTIDOR")).get();
+        firestore.collection(Colecciones.VEHICULOS).document(vehicleId).set(Map.of(
+                "activo", true, "estadoOperativo", "DISPONIBLE", "repartidorId", driverId)).get();
+        Pedido active = pedido(driverId, orderId, 1L, EstadoPedido.EN_CAMINO);
+        firestore.collection(Colecciones.PEDIDOS).document(orderId).set(active).get();
+
+        assertThrows(RuntimeException.class, () -> repository.reclamarDisponible(driverId).block());
+        firestore.collection(Colecciones.PEDIDOS).document(orderId)
+                .update("estado", EstadoPedido.ENTREGADO.name()).get();
+        assertNotNull(repository.reclamarDisponible(driverId).block());
+    }
 
     @Test
     void iniciaSoloElPrimeroYAvanzaAlSiguienteDespuesDeCompletar() throws Exception {
