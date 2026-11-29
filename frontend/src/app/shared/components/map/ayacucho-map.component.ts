@@ -105,6 +105,21 @@ export class AyacuchoMapComponent {
 
   readonly showLegend = input(true);
 
+  readonly privateClientMode = input(false);
+
+  readonly ownBusinessLocation = input<{ latitud: number; longitud: number } | null>(null);
+
+  readonly pedidosActivosPrivados = computed(() => this.pedidos().filter(p =>
+    !!p.repartidorId && ['CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado)));
+
+  readonly esperandoAsignacion = computed(() => {
+    const active = this.pedidos().filter(p => ['PENDIENTE', 'CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado));
+    return this.privateClientMode() && active.length > 0 && active.every(p => !p.repartidorId);
+  });
+
+  readonly esperandoGps = computed(() => this.privateClientMode() && this.pedidosActivosPrivados().some(p =>
+    !this.repartidores().some(r => r.id === p.repartidorId && !!r.ubicacionActual)));
+
   readonly selectCliente = output<Cliente>();
 
   readonly selectRepartidor = output<Repartidor>();
@@ -459,7 +474,7 @@ private async initMap(): Promise<void> {
           <div class="p-1 text-xs">
 
             <p class="font-bold text-blue-700">
-              ${esc(cfg.nombre)}
+              ${esc(this.privateClientMode() ? 'Planta Central' : cfg.nombre)}
             </p>
 
             <p class="text-slate-600">
@@ -478,7 +493,10 @@ private async initMap(): Promise<void> {
 
       const selectedId = this.selectedRepartidorId();
 
-      for (const rep of this.repartidores()) {
+      const idsPermitidos = this.privateClientMode()
+        ? new Set(this.pedidos().filter(p => !!p.repartidorId && ['CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado)).map(p => p.repartidorId!))
+        : null;
+      for (const rep of this.repartidores().filter(item => !idsPermitidos || idsPermitidos.has(item.id))) {
 
         const pos = rep.ubicacionActual;
 
@@ -531,7 +549,7 @@ private async initMap(): Promise<void> {
               >
 
                 <span class="font-bold">
-                  Vehículo: ${esc(rep.placaVehiculo ?? 'Sin vehículo')}
+                ${this.privateClientMode() ? 'Mi repartidor' : `Vehículo: ${esc(rep.placaVehiculo ?? 'Sin vehículo')}`}
                 </span>
 
                 <span
@@ -567,7 +585,13 @@ private async initMap(): Promise<void> {
     // CLIENTES
     // =========================================================
 
-    if (this.showClientes()) {
+    if (this.privateClientMode()) {
+      const location = this.ownBusinessLocation();
+      if (location && this.isValidCoordinate(location.latitud, location.longitud)) {
+        L.marker([location.latitud, location.longitud], { icon: this.divIcon('N', 34, 'bg-violet-600 shadow-lg') })
+          .addTo(layer).bindPopup('<strong>Mi negocio / dirección de entrega</strong>');
+      }
+    } else if (this.showClientes()) {
 
       const selectedId =
         this.selectedClienteId();
@@ -680,7 +704,10 @@ private async initMap(): Promise<void> {
   }
 
   private renderRutas(): void {
-    const todosLosPedidosActivos = this.pedidos().filter(pedido =>
+    const pedidosPermitidos = this.privateClientMode()
+      ? this.pedidos().filter(p => !!p.repartidorId && ['CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado))
+      : this.pedidos();
+    const todosLosPedidosActivos = pedidosPermitidos.filter(pedido =>
       !!pedido.repartidorId &&
       ['PENDIENTE', 'CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO'].includes(pedido.estado)
     );

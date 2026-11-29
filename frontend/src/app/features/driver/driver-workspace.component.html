@@ -304,20 +304,6 @@
               class="pt-2 flex items-center gap-2 flex-wrap"
             >
 
-              <!-- La asignación agrega automáticamente cada pedido a la cola. -->
-
-              <button
-                *ngIf="
-                  (p.estado === 'CONFIRMADO' || p.estado === 'EN_PREPARACION')
-                "
-                type="button"
-                (click)="salirARuta(p.id)"
-                class="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold"
-              >
-                {{ p.estado === 'CONFIRMADO' ? 'Iniciar reparto' : 'Salir a entregar' }}
-              </button>
-
-
               <!-- PASO 3: MARCAR LLEGADA -->
 
               <button

@@ -5,6 +5,8 @@ import com.example.backend.dto.RepartidorDTO;
 import com.example.backend.model.EstadoPedido;
 import com.example.backend.model.EstadoRepartidor;
 import com.example.backend.model.Pedido;
+import com.example.backend.model.Cliente;
+import com.example.backend.model.Rol;
 import com.example.backend.model.Repartidor;
 import com.example.backend.model.Usuario;
 import com.example.backend.repository.ClienteRepository;
@@ -19,6 +21,8 @@ import java.util.Date;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -30,6 +34,7 @@ class RepartidorServiceTest {
     private RepartidorRepository repartidorRepository;
     private PedidoRepository pedidoRepository;
     private UsuarioRepository usuarioRepository;
+    private ClienteRepository clienteRepository;
     private EntityMapper mapper;
     private RepartidorService repartidorService;
 
@@ -38,11 +43,12 @@ class RepartidorServiceTest {
         repartidorRepository = mock(RepartidorRepository.class);
         pedidoRepository = mock(PedidoRepository.class);
         usuarioRepository = mock(UsuarioRepository.class);
+        clienteRepository = mock(ClienteRepository.class);
         mapper = mock(EntityMapper.class);
         repartidorService = new RepartidorService(
                 repartidorRepository,
                 usuarioRepository,
-                mock(ClienteRepository.class),
+                clienteRepository,
                 pedidoRepository,
                 mapper
         );
@@ -161,6 +167,39 @@ class RepartidorServiceTest {
         assertEquals(List.of("r1"), disponibles.stream().map(RepartidorDTO.Response::getId).toList());
         verify(repartidorRepository).esElegibleParaAsignacion("r1");
         verify(repartidorRepository).esElegibleParaAsignacion("r2");
+    }
+
+    @Test
+    void seguimientoGpsDeClienteRechazaRepartidorAjeno() {
+        Repartidor driver = repartidor("r1", EstadoRepartidor.EN_RUTA);
+        when(repartidorRepository.findById("r1")).thenReturn(reactor.core.publisher.Mono.just(driver));
+        Cliente cliente = new Cliente(); cliente.setId("c1"); cliente.setUsuarioId("client-uid");
+        when(clienteRepository.findByUsuarioId("client-uid")).thenReturn(reactor.core.publisher.Mono.just(cliente));
+        Pedido ajeno = new Pedido(); ajeno.setRepartidorId("otro-repartidor"); ajeno.setEstado(EstadoPedido.EN_CAMINO);
+        when(pedidoRepository.findByClienteId("c1")).thenReturn(Flux.just(ajeno));
+
+        assertThrows(com.example.backend.exception.ApiException.class,
+                () -> repartidorService.obtenerSeguimiento("r1", "client-uid", Rol.CLIENTE).block());
+    }
+
+    @Test
+    void seguimientoGpsPropioSoloDevuelveNombreYLugarSinDatosDeContactoNiIdsRelacionados() {
+        Repartidor driver = repartidor("r1", EstadoRepartidor.EN_RUTA);
+        when(repartidorRepository.findById("r1")).thenReturn(reactor.core.publisher.Mono.just(driver));
+        Cliente cliente = new Cliente(); cliente.setId("c1"); cliente.setUsuarioId("client-uid");
+        when(clienteRepository.findByUsuarioId("client-uid")).thenReturn(reactor.core.publisher.Mono.just(cliente));
+        Pedido propio = new Pedido(); propio.setRepartidorId("r1"); propio.setEstado(EstadoPedido.EN_CAMINO);
+        when(pedidoRepository.findByClienteId("c1")).thenReturn(Flux.just(propio));
+        Usuario usuario = usuario("ur1"); usuario.setNombre("Repartidor autorizado");
+        when(usuarioRepository.findById("ur1")).thenReturn(reactor.core.publisher.Mono.just(usuario));
+        RepartidorDTO.Response mapped = response("r1", EstadoRepartidor.EN_RUTA);
+        mapped.setEmailUsuario("private@example.com"); mapped.setTelefonoUsuario("999"); mapped.setUsuarioId("u1");
+        when(mapper.toDTO(driver)).thenReturn(mapped);
+
+        RepartidorDTO.Response result = repartidorService.obtenerSeguimiento("r1", "client-uid", Rol.CLIENTE).block();
+
+        assertEquals("Repartidor autorizado", result.getNombreUsuario());
+        assertNull(result.getUsuarioId()); assertNull(result.getEmailUsuario()); assertNull(result.getTelefonoUsuario());
     }
 
     private Repartidor repartidor(String id, EstadoRepartidor estado) {

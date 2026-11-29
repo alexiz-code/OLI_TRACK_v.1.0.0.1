@@ -4,7 +4,15 @@ import { FormsModule } from '@angular/forms';
 import { OlitrackService } from '../../core/services/olitrack.service';
 import { StockVehiculoModalComponent } from '../../shared/components/stock-vehiculo-modal.component';
 
-type VehicleState = 'DISPONIBLE' | 'EN_REPARTO' | 'PENDIENTE_REVISION' | 'MANTENIMIENTO' | 'INACTIVO';
+type VehicleState = 'DISPONIBLE' | 'EN_REPARTO' | 'PENDIENTE_REVISION' | 'MANTENIMIENTO' | 'INACTIVO' | 'BLOQUEADO';
+const VEHICLE_STATES: { value: VehicleState; label: string }[] = [
+  { value: 'DISPONIBLE', label: 'Disponible' },
+  { value: 'EN_REPARTO', label: 'En reparto' },
+  { value: 'PENDIENTE_REVISION', label: 'Pendiente de revisión' },
+  { value: 'MANTENIMIENTO', label: 'En mantenimiento' },
+  { value: 'INACTIVO', label: 'Inactivo' },
+  { value: 'BLOQUEADO', label: 'Bloqueado por incidencia' }
+];
 const EMPTY_FORM = () => ({ placa:'', marca:'', modelo:'', tipo:'MOTO', color:'', anio:null as number|null, capacidadMaximaKg:null as number|null, descripcion:'', estadoOperativo:'DISPONIBLE' as VehicleState });
 
 @Component({
@@ -40,9 +48,31 @@ const EMPTY_FORM = () => ({ placa:'', marca:'', modelo:'', tipo:'MOTO', color:''
       @if (historial().length) {<div class="fixed inset-0 z-[1000] grid place-items-center bg-slate-950/60 p-3" (click)="historial.set([])"><section class="max-h-[80vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5" (click)="$event.stopPropagation()"><h3 class="font-black">Historial de vehículo</h3>@for(h of historial();track h.id){<p class="border-b py-2 text-sm">{{h.fecha | date:'short'}} · {{h.tipo}} · {{h.detalle}} · Responsable: {{service.nombreUsuarioVisible(h.responsableId)}}</p>}<button (click)="historial.set([])" class="mt-3 rounded-lg border px-3 py-2">Cerrar</button></section></div>}
       @if (incidenciaMantenimiento(); as incidencia) {<div class="fixed inset-0 z-[1000] grid place-items-center bg-slate-950/60 p-3" (click)="incidenciaMantenimiento.set(null)"><section class="w-full max-w-lg space-y-3 rounded-2xl bg-white p-5" (click)="$event.stopPropagation()"><h3 class="text-lg font-black">Mantenimiento Â· {{incidencia.tipo}}</h3><p class="text-sm text-slate-600">{{incidencia.descripcion}}</p><label class="block text-sm">DiagnÃ³stico<input [(ngModel)]="diagnosticoMantenimiento" class="mt-1 w-full rounded-lg border p-2"/></label><label class="block text-sm">ReparaciÃ³n / soluciÃ³n<textarea [(ngModel)]="solucionMantenimiento" class="mt-1 w-full rounded-lg border p-2"></textarea></label><label class="block text-sm">Observaciones<textarea [(ngModel)]="observacionesMantenimiento" class="mt-1 w-full rounded-lg border p-2"></textarea></label><label class="block text-sm">Costo de reparaciÃ³n<input type="number" min="0" step="0.01" [(ngModel)]="costoMantenimiento" class="mt-1 w-full rounded-lg border p-2"/></label><div class="flex justify-end gap-2"><button (click)="incidenciaMantenimiento.set(null)" class="rounded-lg border px-3 py-2">Cancelar</button><button (click)="guardarMantenimiento(false)" [disabled]="!diagnosticoMantenimiento.trim()" class="rounded-lg border px-3 py-2">Guardar diagnÃ³stico</button><button (click)="guardarMantenimiento(true)" [disabled]="!diagnosticoMantenimiento.trim() || !solucionMantenimiento.trim()" class="rounded-lg bg-emerald-700 px-3 py-2 font-bold text-white">Finalizar y autorizar regreso</button></div></section></div>}
       @if (vehiculoParaStock(); as v) {<app-stock-vehiculo-modal [vehiculo]="v" [nombreRepartidor]="nombreRepartidor(v.repartidorId)" [modo]="modoStock()" (cerrar)="vehiculoParaStock.set(null)" (completado)="cargar()"/>}
+      @if (vehiculoEstado(); as v) {
+        <div class="fixed inset-0 z-[1100] grid place-items-center bg-slate-950/60 p-3" (click)="cerrarEstado()">
+          <section role="dialog" aria-modal="true" aria-labelledby="estado-vehiculo-titulo" tabindex="-1" (keydown.escape)="cerrarEstado()" (click)="$event.stopPropagation()" class="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
+            <h3 id="estado-vehiculo-titulo" class="text-xl font-black text-slate-900">Gestionar estado del vehículo</h3>
+            <p class="mt-1 text-sm text-slate-600">{{v.placa || v.descripcion || 'Vehículo'}} · Estado actual: <b>{{etiquetaEstado(v.estadoOperativo)}}</b></p>
+            <p class="mt-4 text-sm font-bold">Selecciona un estado</p>
+            <div class="mt-2 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Estados operativos">
+              @for (estado of estadosDisponibles; track estado.value) {
+                <button type="button" role="radio" [attr.aria-checked]="estadoSeleccionado() === estado.value" [disabled]="guardandoEstado()" (click)="estadoSeleccionado.set(estado.value)" class="min-h-12 rounded-xl border px-3 py-2 text-left text-sm font-semibold" [class.border-blue-600]="estadoSeleccionado() === estado.value" [class.bg-blue-50]="estadoSeleccionado() === estado.value" [class.border-slate-200]="estadoSeleccionado() !== estado.value">{{estado.label}}</button>
+              }
+            </div>
+            @if (!estadoConocido(v.estadoOperativo)) {<p class="mt-3 rounded-lg bg-amber-50 p-2 text-sm text-amber-800">Estado no configurado. Debes elegir un estado válido antes de guardar.</p>}
+            @if (errorEstado()) {<p role="alert" class="mt-3 rounded-lg bg-red-50 p-2 text-sm text-red-700">{{errorEstado()}}</p>}
+            <div class="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><button type="button" (click)="cerrarEstado()" [disabled]="guardandoEstado()" class="min-h-11 rounded-lg border px-4 py-2 font-semibold">Cancelar</button><button type="button" (click)="guardarEstado()" [disabled]="!estadoSeleccionado() || guardandoEstado()" class="min-h-11 rounded-lg bg-blue-700 px-4 py-2 font-bold text-white disabled:opacity-50">{{guardandoEstado() ? 'Guardando…' : 'Guardar cambios'}}</button></div>
+          </section>
+        </div>
+      }
     </section>`
 })
 export class AdminVehiclesComponent {
+  readonly estadosDisponibles = VEHICLE_STATES;
+  readonly vehiculoEstado = signal<any | null>(null);
+  readonly estadoSeleccionado = signal<VehicleState | null>(null);
+  readonly guardandoEstado = signal(false);
+  readonly errorEstado = signal('');
   readonly service=inject(OlitrackService); readonly vehiculos=signal<any[]>([]); readonly busqueda=signal(''); readonly filtro=signal('TODOS'); readonly busquedaRepartidor=signal(''); readonly modal=signal(false); readonly formVehicleId=signal<string|null>(null); readonly guardando=signal(false); readonly error=signal(''); readonly historial=signal<any[]>([]); readonly incidenciaMantenimiento=signal<any|null>(null); readonly fotoPreview=signal<string|null>(null); readonly repartidorAsignadoAVehiculo=signal<any|null>(null); readonly vehiculoParaStock=signal<any|null>(null); readonly modoStock=signal<'CARGA'|'DEVOLUCION'>('CARGA'); readonly nuevoRepartidorId=signal(''); diagnosticoMantenimiento=''; solucionMantenimiento=''; observacionesMantenimiento=''; costoMantenimiento:number|null=null; motivo=''; form=EMPTY_FORM(); private foto:File|null=null;
   readonly esAdmin=()=>this.service.currentRole()==='ADMINISTRADOR';
   readonly puedeOperar=()=>this.esAdmin()||this.service.currentRole()==='SUPERVISOR';
@@ -74,7 +104,11 @@ export class AdminVehiclesComponent {
   seleccionarAsignacion(v:any):void{this.repartidorAsignadoAVehiculo.set(v);this.nuevoRepartidorId.set('');this.motivo='';}
   async asignar():Promise<void>{const v=this.repartidorAsignadoAVehiculo();if(!v||!this.nuevoRepartidorId())return;try{await this.service.asignarRepartidorVehiculo(v.id,this.nuevoRepartidorId(),this.motivo);this.repartidorAsignadoAVehiculo.set(null);await Promise.all([this.cargar(),this.service.reloadRepartidores()]);}catch(e){this.service.triggerToast('ERROR','No se pudo asignar conductor',this.service.mensajeError(e));}}
   async desasignar(v:any):Promise<void>{const motivo=prompt('Motivo para retirar al conductor:');if(!motivo)return;try{await this.service.desasignarRepartidorVehiculo(v.id,motivo);await Promise.all([this.cargar(),this.service.reloadRepartidores()]);}catch(e){this.service.triggerToast('ERROR','No se pudo retirar al conductor',this.service.mensajeError(e));}}
-  async cambiarEstado(v:any):Promise<void>{const estado=prompt('Estado: DISPONIBLE, PENDIENTE_REVISION, MANTENIMIENTO o INACTIVO',v.estadoOperativo??'PENDIENTE_REVISION');if(!estado)return;try{await this.service.cambiarEstadoVehiculo(v.id,estado.toUpperCase());await this.cargar();}catch(e){this.service.triggerToast('ERROR','No se pudo cambiar el estado',this.service.mensajeError(e));}}
+  estadoConocido(estado: unknown): boolean { return this.estadosDisponibles.some(opcion => opcion.value === estado); }
+  etiquetaEstado(estado: unknown): string { return this.estadosDisponibles.find(opcion => opcion.value === estado)?.label ?? 'Estado no configurado'; }
+  cambiarEstado(v:any):void { this.errorEstado.set(''); this.estadoSeleccionado.set(this.estadoConocido(v.estadoOperativo) ? v.estadoOperativo : null); this.vehiculoEstado.set(v); }
+  cerrarEstado():void { if (this.guardandoEstado()) return; this.vehiculoEstado.set(null); this.estadoSeleccionado.set(null); this.errorEstado.set(''); }
+  async guardarEstado():Promise<void>{const v=this.vehiculoEstado();const estado=this.estadoSeleccionado();if(!v||!estado||this.guardandoEstado())return;this.guardandoEstado.set(true);this.errorEstado.set('');try{const actualizado=await this.service.cambiarEstadoVehiculo(v.id,estado);this.vehiculos.update(lista=>lista.map(item=>item.id===v.id?{...item,...actualizado,estadoOperativo:estado}:item));this.vehiculoEstado.set(null);this.estadoSeleccionado.set(null);this.service.triggerToast('SUCCESS','Estado actualizado',`${v.placa || 'Vehículo'}: ${this.etiquetaEstado(estado)}`);}catch(e){this.errorEstado.set(this.service.mensajeError(e,'No se pudo actualizar el estado.'));}finally{this.guardandoEstado.set(false);}}
   async marcarMantenimiento(v:any):Promise<void>{try{await this.service.cambiarEstadoVehiculo(v.id,'MANTENIMIENTO','Mantenimiento confirmado por administrador/supervisor');await this.cargar();}catch(e){this.service.triggerToast('ERROR','No se pudo confirmar mantenimiento',this.service.mensajeError(e));}}
   async autorizarRegreso(v:any):Promise<void>{if(this.pedidosActivos(v.repartidorId)>0){this.service.triggerToast('WARNING','Hay pedidos activos','Resuelve los pedidos asociados antes de autorizar el regreso.');return;}try{await this.service.cambiarEstadoVehiculo(v.id,'DISPONIBLE','ReparaciÃ³n verificada y regreso autorizado');await this.cargar();}catch(e){this.service.triggerToast('ERROR','No se pudo autorizar el regreso',this.service.mensajeError(e));}}
   async desactivar(v:any):Promise<void>{if(!confirm(`¿Desactivar vehículo ${v.placa}?`))return;try{await this.service.desactivarVehiculo(v.id);await this.cargar();}catch(e){this.service.triggerToast('ERROR','No se pudo desactivar',this.service.mensajeError(e));}}

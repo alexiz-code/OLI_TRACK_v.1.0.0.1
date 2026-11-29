@@ -670,6 +670,7 @@ public class PedidoService {
                                         return reservarStockVehiculo(pedido)
                                                 .then(pedidoRepository.save(pedido))
                                                 .flatMap(guardado -> notificarRepartidorAsignado(guardado)
+                                                        .then(repartidorRepository.iniciarSiguienteEntrega(guardado.getRepartidorId()))
                                                         .thenReturn(guardado))
                                                 .onErrorResume(error -> inventarioVehiculoRepository.liberarReserva(pedido.getId())
                                                         .onErrorResume(compensacion -> Mono.empty())
@@ -1118,7 +1119,8 @@ public class PedidoService {
 
                     return efectos
                             .then(nuevoEstado == EstadoPedido.ENTREGADO
-                                    ? notificarSiguienteEntrega(guardado.getRepartidorId())
+                                    ? repartidorRepository.iniciarSiguienteEntrega(guardado.getRepartidorId())
+                                            .then(notificarSiguienteEntrega(guardado.getRepartidorId()))
                                     : Mono.empty())
                             .thenReturn(guardado);
         });

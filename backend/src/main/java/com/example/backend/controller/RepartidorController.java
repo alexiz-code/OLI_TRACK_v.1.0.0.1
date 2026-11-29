@@ -114,6 +114,13 @@ public class RepartidorController {
                 .flatMap(actual -> repartidorService.obtenerUbicacion(id, actual.getUid(), actual.getRol()));
     }
 
+    @GetMapping("/{id}/seguimiento")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR', 'CLIENTE', 'REPARTIDOR')")
+    public Mono<RepartidorDTO.Response> obtenerSeguimiento(@PathVariable String id) {
+        return SecurityContextUtils.usuarioActual()
+                .flatMap(actual -> repartidorService.obtenerSeguimiento(id, actual.getUid(), actual.getRol()));
+    }
+
     @org.springframework.web.bind.annotation.PatchMapping("/{id}/reactivar")
     @PreAuthorize("hasRole('ADMINISTRADOR')")
     public Mono<ResponseEntity<Void>> reactivar(@PathVariable String id) {

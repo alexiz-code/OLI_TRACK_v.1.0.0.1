@@ -581,8 +581,13 @@
           >
             <app-ayacucho-map
               [companyConfig]="service.companyConfigDisplay()"
-              [repartidores]="service.repartidores()"
+              [repartidores]="repartidoresEnSeguimiento()"
               [pedidos]="service.pedidos()"
+              [privateClientMode]="true"
+              [ownBusinessLocation]="ubicacionParaMapa()"
+              [showClientes]="false"
+              [showRepartidores]="true"
+              [showAlmacen]="true"
               [showLegend]="false"
               height="500px"
             />

@@ -1161,6 +1161,14 @@ async reloadClienteProfile(): Promise<void> {
     );
   }
 
+  async obtenerUbicacionRepartidor(repartidorId: string): Promise<{ latitud: number; longitud: number }> {
+    return this.get<{ latitud: number; longitud: number }>(`/repartidores/${encodeURIComponent(repartidorId)}/ubicacion`);
+  }
+
+  async obtenerSeguimientoRepartidor(repartidorId: string): Promise<{ id: string; nombreUsuario?: string; estado: string; activo: boolean; ubicacionActual?: { latitud: number; longitud: number } }> {
+    return this.get(`/repartidores/${encodeURIComponent(repartidorId)}/seguimiento`);
+  }
+
   async reloadRepartidoresDisponibles(): Promise<void> {
 
     this.repartidores.set(

@@ -3,6 +3,9 @@ package com.example.backend.repository;
 import com.example.backend.model.EstadoRepartidor;
 import com.example.backend.model.EstadoOperativoVehiculo;
 import com.example.backend.model.Repartidor;
+import com.example.backend.model.Pedido;
+import com.example.backend.model.EstadoPedido;
+import com.example.backend.model.HistorialEstado;
 import com.example.backend.model.Ubicacion;
 import com.example.backend.util.GpsElegibilidad;
 import com.example.backend.util.Colecciones;
@@ -182,6 +185,47 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                 throw new IllegalStateException("No existe el repartidor " + repartidorId);
             }
             transaction.update(ref, "estado", estado.name());
+            return null;
+        })).then();
+    }
+
+    /** Starts only the head of a driver's queue, atomically, after assignment or completion. */
+    public Mono<Void> iniciarSiguienteEntrega(String repartidorId) {
+        return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot driverSnapshot = transaction.get(collection().document(repartidorId)).get();
+            Repartidor driver = driverSnapshot.exists() ? driverSnapshot.toObject(Repartidor.class) : null;
+            if (driver == null || !driver.isActivo()
+                    || !GpsElegibilidad.ubicacionReciente(driver.getUbicacionActual(), gpsMaxAgeMinutes)) return null;
+            QuerySnapshot snapshot = transaction.get(firestore.collection(Colecciones.PEDIDOS)
+                    .whereEqualTo("repartidorId", repartidorId)).get();
+            java.util.List<com.google.cloud.firestore.QueryDocumentSnapshot> active = snapshot.getDocuments().stream()
+                    .filter(d -> !EstadoPedido.ENTREGADO.name().equals(d.getString("estado"))
+                            && !EstadoPedido.CANCELADO.name().equals(d.getString("estado")))
+                    .sorted(java.util.Comparator
+                            .comparing((DocumentSnapshot d) -> d.getLong("ordenEntrega"),
+                                    java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                            .thenComparing(d -> d.getDate("creadoEn"),
+                                    java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                            .thenComparing(DocumentSnapshot::getId))
+                    .toList();
+            if (active.stream().anyMatch(d -> EstadoPedido.EN_CAMINO.name().equals(d.getString("estado")))) return null;
+            if (active.isEmpty()) return null;
+            DocumentSnapshot next = active.get(0);
+            String state = next.getString("estado");
+            if (!EstadoPedido.CONFIRMADO.name().equals(state)
+                    && !EstadoPedido.EN_PREPARACION.name().equals(state)) return null;
+
+            Pedido pedido = next.toObject(Pedido.class);
+            java.util.List<HistorialEstado> history = pedido == null || pedido.getHistorialEstados() == null
+                    ? new java.util.ArrayList<>() : new java.util.ArrayList<>(pedido.getHistorialEstados());
+            java.util.Date now = new java.util.Date();
+            if (EstadoPedido.CONFIRMADO.name().equals(state)) {
+                history.add(new HistorialEstado(EstadoPedido.EN_PREPARACION, now, "SISTEMA",
+                        "Preparación iniciada automáticamente tras asignar y reservar el stock."));
+            }
+            history.add(new HistorialEstado(EstadoPedido.EN_CAMINO, now, "SISTEMA",
+                    "Flujo de reparto iniciado automáticamente; la ubicación GPS corresponde al último reporte recibido."));
+            transaction.update(next.getReference(), "estado", EstadoPedido.EN_CAMINO.name(), "historialEstados", history);
             return null;
         })).then();
     }

@@ -278,6 +278,7 @@ public class RepartidorService {
                         return Mono.error(new OperacionInvalidaException("El perfil del repartidor está desactivado"));
                     }
                     return repartidorRepository.actualizarUbicacion(id, mapper.toModel(ubicacion))
+                            .then(repartidorRepository.iniciarSiguienteEntrega(id))
                             .then(repartidorRepository.findById(id));
                 })
                 .map(mapper::toDTO);
@@ -294,6 +295,27 @@ public class RepartidorService {
                     }
                     return mapper.toDTO(repartidor.getUbicacionActual());
                 })));
+    }
+
+    public Mono<RepartidorDTO.Response> obtenerSeguimiento(String id, String uid, Rol rol) {
+        return repartidorRepository.findById(id)
+                .switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Repartidor", id)))
+                .flatMap(repartidor -> autorizarUbicacion(repartidor, uid, rol)
+                        .then(Mono.defer(() -> usuarioRepository.findById(repartidor.getUsuarioId())
+                                .map(usuario -> {
+                                    RepartidorDTO.Response response = mapper.toDTO(repartidor);
+                                    response.setNombreUsuario(usuario.getNombre());
+                                    if (rol == Rol.CLIENTE) {
+                                        response.setUsuarioId(null);
+                                        response.setVehiculoId(null);
+                                        response.setPlacaVehiculo(null);
+                                        response.setTipoVehiculo(null);
+                                        response.setEmailUsuario(null);
+                                        response.setTelefonoUsuario(null);
+                                        response.setEstadoVehiculo(null);
+                                    }
+                                    return response;
+                                }))));
     }
 
     private Mono<Void> autorizarUbicacion(com.example.backend.model.Repartidor repartidor,
@@ -316,8 +338,8 @@ public class RepartidorService {
                         "No tienes pedidos asociados a este repartidor")))
                 .flatMap(cliente -> pedidoRepository.findByClienteId(cliente.getId())
                         .filter(pedido -> repartidor.getId().equals(pedido.getRepartidorId()))
-                        .filter(pedido -> pedido.getEstado() == com.example.backend.model.EstadoPedido.EN_CAMINO
-                                || pedido.getEstado() == com.example.backend.model.EstadoPedido.ENTREGA_FALLIDA)
+                        .filter(pedido -> pedido.getEstado() != com.example.backend.model.EstadoPedido.ENTREGADO
+                                && pedido.getEstado() != com.example.backend.model.EstadoPedido.CANCELADO)
                         .hasElements())
                 .flatMap(tienePedido -> tienePedido
                         ? Mono.empty()

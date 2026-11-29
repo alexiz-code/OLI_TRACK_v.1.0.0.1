@@ -326,32 +326,6 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
   }
 
 
-  async salirARuta(
-    pedidoId: string
-  ): Promise<void> {
-
-    try {
-      await this.service.changeOrderStatus(
-        pedidoId,
-        'EN_CAMINO'
-      );
-
-      await this.service.reloadMisEntregas();
-    } catch (error) {
-      console.error('Error al iniciar la ruta de entrega:', error);
-      this.service.triggerToast(
-        'ERROR',
-        'No se pudo iniciar la entrega',
-        this.service.mensajeError(
-          error,
-          'Verifica que hayas aceptado el pedido y vuelve a intentarlo.'
-        )
-      );
-    }
-
-  }
-
-
   async marcarLlegada(
     pedidoId: string
   ): Promise<void> {

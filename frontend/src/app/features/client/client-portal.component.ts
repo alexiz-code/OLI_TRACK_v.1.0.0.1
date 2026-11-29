@@ -1,5 +1,6 @@
 import {
   Component,
+  OnDestroy,
   OnInit,
   computed,
   inject,
@@ -29,7 +30,7 @@ import { MetodoPago } from '../../core/models/olitrack.models';
   templateUrl: './client-portal.component.html',
   styleUrl: './client-portal.component.css'
 })
-export class ClientPortalComponent implements OnInit {
+export class ClientPortalComponent implements OnInit, OnDestroy {
   readonly service = inject(OlitrackService);
 
   readonly activeTab = signal<'CATALOGO' | 'MIS_PEDIDOS'>('CATALOGO');
@@ -40,6 +41,8 @@ export class ClientPortalComponent implements OnInit {
   readonly guardandoPerfil = signal(false);
   readonly obteniendoUbicacion = signal(false);
   readonly guardandoEdicion = signal(false);
+  readonly repartidoresEnSeguimiento = signal<any[]>([]);
+  private seguimientoTimer?: ReturnType<typeof setInterval>;
 
   readonly metodos = computed<MetodoPago[]>(
     () => this.service.companyConfig().metodosPagoHabilitados ?? []
@@ -77,11 +80,35 @@ export class ClientPortalComponent implements OnInit {
 
     // Cargar el perfil una sola vez.
     await this.cargarPerfilCliente();
+    await this.actualizarSeguimiento();
+    this.seguimientoTimer = setInterval(() => {
+      void this.service.reloadMisPedidos().then(() => this.actualizarSeguimiento()).catch(() => undefined);
+    }, 15000);
 
     const disponibles = this.metodos();
     if (disponibles.length && !disponibles.includes(this.selectedMetodo())) {
       this.selectedMetodo.set(disponibles[0]);
     }
+  }
+
+  ngOnDestroy(): void {
+    if (this.seguimientoTimer) clearInterval(this.seguimientoTimer);
+  }
+
+  private async actualizarSeguimiento(): Promise<void> {
+    const activos = this.service.pedidos().filter(p => !!p.repartidorId &&
+      ['CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado));
+    const ids = [...new Set(activos.map(p => p.repartidorId!))];
+    const ubicaciones = await Promise.all(ids.map(async id => {
+      try {
+        const seguimiento = await this.service.obtenerSeguimientoRepartidor(id);
+        const existente = this.service.repartidores().find(r => r.id === id);
+        return { ...(existente ?? { id, usuarioId: '', estado: 'EN_RUTA', activo: true, creadoEn: '' }), ...seguimiento, id, nombreUsuario: seguimiento.nombreUsuario ?? 'Mi repartidor' };
+      } catch {
+        return null;
+      }
+    }));
+    this.repartidoresEnSeguimiento.set(ubicaciones.filter((r): r is NonNullable<typeof r> => !!r));
   }
 
   private async cargarPerfilCliente(): Promise<void> {
@@ -123,6 +150,7 @@ export class ClientPortalComponent implements OnInit {
 
     try {
       await this.service.reloadMisPedidos();
+      await this.actualizarSeguimiento();
     } catch (error: unknown) {
       console.error('Error al cargar pedidos:', error);
     }
@@ -136,6 +164,12 @@ export class ClientPortalComponent implements OnInit {
     } catch (error: unknown) {
       console.error('Error al cargar configuración:', error);
     }
+  }
+
+  ubicacionParaMapa(): { latitud: number; longitud: number } | null {
+    const pedido = this.service.pedidos().find(p => !!p.ubicacionEntrega &&
+      ['PENDIENTE', 'CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado));
+    return pedido?.ubicacionEntrega ?? this.service.clienteProfile()?.ubicacion ?? null;
   }
 
   obtenerUbicacionPerfil(): void {
