@@ -2,6 +2,7 @@ package com.example.backend.repository;
 
 import com.example.backend.model.Inventario;
 import com.example.backend.model.InventarioVehiculo;
+import com.example.backend.model.EstadoOperativoVehiculo;
 import com.example.backend.model.MovimientoInventarioVehiculo;
 import com.example.backend.model.Kardex;
 import com.example.backend.model.TipoMovimiento;
@@ -232,7 +233,8 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             DocumentReference vehiculoNuevoRef = firestore.collection(Colecciones.VEHICULOS).document(vehiculoNuevoId);
             DocumentSnapshot vehiculoNuevo = transaction.get(vehiculoNuevoRef).get();
             if (!vehiculoNuevo.exists() || !Boolean.TRUE.equals(vehiculoNuevo.getBoolean("activo"))
-                    || !"DISPONIBLE".equals(vehiculoNuevo.getString("estadoOperativo"))
+                    || !"DISPONIBLE".equals(EstadoOperativoVehiculo.resolver(
+                            vehiculoNuevo.getString("estadoOperativo"), vehiculoNuevo.getString("estado")))
                     || !nuevoRepartidorId.equals(vehiculoNuevo.getString("repartidorId"))) {
                 throw new IllegalStateException("El vehículo del nuevo repartidor no está operativo o no coincide con su asignación.");
             }

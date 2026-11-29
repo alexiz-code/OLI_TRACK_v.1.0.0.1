@@ -24,6 +24,9 @@ public class Pedido implements EntidadFirestore {
     @DocumentId
     private String id;
 
+    /** Número visible y estable; el ID Firestore sigue siendo la referencia interna. */
+    private String numeroComercial;
+
     /** Referencia al documento en "clientes". */
     private String clienteId;
 

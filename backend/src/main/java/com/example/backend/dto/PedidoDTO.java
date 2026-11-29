@@ -142,6 +142,7 @@ public class PedidoDTO {
     @AllArgsConstructor
     public static class Response {
         private String id;
+        private String numeroComercial;
         private String clienteId;
         private String repartidorId;
         private EstadoPedido estado;

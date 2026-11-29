@@ -171,7 +171,7 @@
                         class="font-mono font-bold
                                text-blue-700 text-xs"
                       >
-                        #{{ p.id.slice(-6) }}
+                        #{{ service.etiquetaPedido(p) }}
                       </span>
 
 
@@ -206,7 +206,7 @@
                                font-semibold"
                       >
                         Repartidor:
-                        {{ p.repartidorId!.slice(-6) }}
+                        {{ service.nombreRepartidorVisible(p.repartidorId) }}
                       </p>
 
                     }
@@ -389,7 +389,7 @@
               >
 
                 <span class="font-mono font-bold">
-                  #{{ p.id.slice(-6) }}
+                  #{{ service.etiquetaPedido(p) }}
                 </span>
 
                 —
@@ -441,7 +441,7 @@
                 <span>
 
                   <span class="font-mono font-bold">
-                    #{{ p.id.slice(-6) }}
+                    #{{ service.etiquetaPedido(p) }}
                   </span>
 
                   —
@@ -733,7 +733,7 @@
                     <tr>
 
                       <td class="py-2 font-mono">
-                        {{ r.repartidorId.slice(-6) }}
+                        {{ service.nombreRepartidorVisible(r.repartidorId) }}
                       </td>
 
                       <td class="py-2">
@@ -808,7 +808,7 @@
             <div class="flex items-start justify-between gap-3">
               <h3 class="font-black text-slate-900">
                 Rechazar pedido
-                #{{ pedido.id.slice(-6) }}
+                #{{ service.etiquetaPedido(pedido) }}
               </h3>
               <button
                 type="button"
@@ -885,7 +885,7 @@
             <div class="flex items-start justify-between gap-3">
               <h3 class="font-black text-slate-900">
                 {{ pedido.repartidorId ? 'Reasignar pedido' : 'Asignar repartidor' }}
-                #{{ pedido.id.slice(-6) }}
+                #{{ service.etiquetaPedido(pedido) }}
               </h3>
               <button
                 type="button"

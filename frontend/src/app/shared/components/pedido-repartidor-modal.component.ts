@@ -12,7 +12,7 @@ import { RutasService } from '../../core/services/rutas.service';
     <div class="fixed inset-0 z-[1150] flex items-center justify-center bg-slate-900/60 p-3" role="dialog" aria-modal="true">
       <section class="max-h-[92vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
         <div class="flex items-start justify-between gap-3">
-          <div><p class="text-xs font-bold uppercase tracking-wide text-blue-600">Pedido #{{ pedido().id.slice(-6) }}</p><h2 class="mt-1 text-lg font-black text-slate-800">Buscar repartidor disponible</h2><p class="mt-1 text-xs text-slate-500">El pedido permanece pendiente hasta que confirmes una asignación.</p></div>
+          <div><p class="text-xs font-bold uppercase tracking-wide text-blue-600">{{ service.etiquetaPedido(pedido()) }}</p><h2 class="mt-1 text-lg font-black text-slate-800">Buscar repartidor disponible</h2><p class="mt-1 text-xs text-slate-500">El pedido permanece pendiente hasta que confirmes una asignación.</p></div>
           <button type="button" (click)="cerrar.emit()" class="rounded-lg px-3 py-2 text-sm font-bold text-slate-600">Cerrar</button>
         </div>
         @if (cargando()) { <p role="status" class="rounded-xl bg-blue-50 p-3 text-sm text-blue-700">Comprobando disponibilidad, stock y rutas por calles…</p> }
@@ -35,7 +35,7 @@ export class PedidoRepartidorModalComponent implements OnInit {
   readonly pedido = input.required<Pedido>();
   readonly cerrar = output<void>();
   readonly asignado = output<void>();
-  private readonly service = inject(OlitrackService);
+  readonly service = inject(OlitrackService);
   private readonly rutas = inject(RutasService);
   readonly cargando = signal(true);
   readonly asignando = signal(false);

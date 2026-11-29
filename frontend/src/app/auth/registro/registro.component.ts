@@ -106,7 +106,6 @@ export class RegistroComponent implements OnDestroy {
     this.mensajeCarga = 'Creando tu cuenta. Puedes adelantar los datos del negocio...';
     this.error = '';
 
-    const inicio = performance.now();
     const datos = this.formCuenta.getRawValue();
     this.paso = 2;
 
@@ -131,19 +130,9 @@ export class RegistroComponent implements OnDestroy {
         datos.password
       );
 
-      console.log(
-        `[Registro] Cuenta creada en ${
-          (performance.now() - inicio).toFixed(0)
-        } ms`
-      );
 
       this.error = '';
 
-      console.log(
-        `[Registro] Paso 2 activado en ${
-          (performance.now() - inicio).toFixed(0)
-        } ms`
-      );
     } catch (error: unknown) {
       this.paso = 1;
       console.error('[Registro] Error creando cuenta:', error);
@@ -473,10 +462,6 @@ export class RegistroComponent implements OnDestroy {
 
     this.marcador?.setLatLng([lat, lng]);
 
-    console.log('[Registro] Ubicación seleccionada:', {
-      latitud: lat,
-      longitud: lng
-    });
   }
 
   seleccionarFotoNegocio(event: Event): void {

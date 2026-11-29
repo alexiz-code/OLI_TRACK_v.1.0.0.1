@@ -58,7 +58,7 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                     firestore.collection(Colecciones.VEHICULOS).document(repartidor.getVehiculoId())).get();
             if (!vehiculo.exists() || !Boolean.TRUE.equals(vehiculo.getBoolean("activo"))
                     || !repartidorId.equals(vehiculo.getString("repartidorId"))
-                    || !"OK".equals(EstadoOperativoVehiculo.codigoRechazo(vehiculo.getString("estadoOperativo")))) {
+                    || !"OK".equals(EstadoOperativoVehiculo.codigoRechazo(estadoVehiculo(vehiculo)))) {
                 return false;
             }
             QuerySnapshot pedidos = transaction.get(firestore.collection(Colecciones.PEDIDOS)
@@ -144,7 +144,7 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             }
             DocumentReference vehicleRef = firestore.collection(Colecciones.VEHICULOS).document(repartidor.getVehiculoId());
             DocumentSnapshot vehicleSnapshot = transaction.get(vehicleRef).get();
-            String estadoVehiculo = vehicleSnapshot.exists() ? vehicleSnapshot.getString("estadoOperativo") : null;
+            String estadoVehiculo = vehicleSnapshot.exists() ? estadoVehiculo(vehicleSnapshot) : null;
             String responsableActual = vehicleSnapshot.exists() ? vehicleSnapshot.getString("repartidorId") : null;
             boolean vehiculoActivo = vehicleSnapshot.exists() && Boolean.TRUE.equals(vehicleSnapshot.getBoolean("activo"));
             String codigoRechazo = !vehicleSnapshot.exists() ? "VEHICULO_INEXISTENTE"
@@ -152,7 +152,7 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                     : !repartidorId.equals(responsableActual) ? "SIN_CONDUCTOR_ASIGNADO"
                     : EstadoOperativoVehiculo.codigoRechazo(estadoVehiculo);
             if (!"OK".equals(codigoRechazo)) {
-                org.slf4j.LoggerFactory.getLogger(RepartidorRepository.class).warn(
+                org.slf4j.LoggerFactory.getLogger(RepartidorRepository.class).debug(
                         "Elegibilidad rechazada codigo={} repartidorId={} vehiculoId={} estadoVehiculo={} activo={} responsableCoincide={}",
                         codigoRechazo, repartidorId, repartidor.getVehiculoId(), estadoVehiculo,
                         vehiculoActivo, repartidorId.equals(responsableActual));
@@ -165,7 +165,7 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                     "estado", EstadoRepartidor.EN_RUTA.name(),
                     "ultimaOrdenEntrega", nuevoOrden
             ));
-            if ("DISPONIBLE".equals(EstadoOperativoVehiculo.normalizar(vehicleSnapshot.getString("estadoOperativo")))) {
+            if ("DISPONIBLE".equals(EstadoOperativoVehiculo.normalizar(estadoVehiculo))) {
                 transaction.update(vehicleRef, "estadoOperativo", "EN_REPARTO", "actualizadoEn", new java.util.Date());
             }
             repartidor.setEstado(EstadoRepartidor.EN_RUTA);
@@ -198,13 +198,18 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             DocumentReference vehicleRef = firestore.collection(Colecciones.VEHICULOS).document(vehicleId);
             DocumentSnapshot vehicle = transaction.get(vehicleRef).get();
             if (!vehicle.exists() || !repartidorId.equals(vehicle.getString("repartidorId"))) return null;
-            String actual = EstadoOperativoVehiculo.normalizar(vehicle.getString("estadoOperativo"));
+            String actual = EstadoOperativoVehiculo.normalizar(estadoVehiculo(vehicle));
             if (("DISPONIBLE".equals(actual) || "EN_REPARTO".equals(actual))
                     && !actual.equals(EstadoOperativoVehiculo.normalizar(estadoObjetivo))) {
                 transaction.update(vehicleRef, "estadoOperativo", estadoObjetivo, "actualizadoEn", new java.util.Date());
             }
             return null;
         })).then();
+    }
+
+    private String estadoVehiculo(DocumentSnapshot snapshot) {
+        return EstadoOperativoVehiculo.resolver(
+                snapshot.getString("estadoOperativo"), snapshot.getString("estado"));
     }
 
     public Mono<Void> actualizarPlaca(String repartidorId, String placa) {

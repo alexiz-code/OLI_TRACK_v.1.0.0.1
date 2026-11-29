@@ -26,4 +26,16 @@ public final class EstadoOperativoVehiculo {
     public static String normalizar(String estado) {
         return estado == null ? "" : estado.trim().toUpperCase(Locale.ROOT);
     }
+
+    /**
+     * Compatibilidad de lectura para documentos antiguos que guardaban el estado
+     * en `estado`. Un valor desconocido se conserva como desconocido para que las
+     * reglas de elegibilidad lo rechacen; nunca se infiere DISPONIBLE de `activo`.
+     */
+    public static String resolver(String estadoOperativo, String estadoLegado) {
+        String canonico = normalizar(estadoOperativo);
+        if (!canonico.isBlank()) return canonico;
+        String legado = normalizar(estadoLegado);
+        return legado.isBlank() ? null : legado;
+    }
 }

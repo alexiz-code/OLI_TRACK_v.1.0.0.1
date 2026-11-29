@@ -61,6 +61,7 @@ public class VehiculoService {
         Vehiculo vehiculo = new Vehiculo();
         vehiculo.setPlaca(request.getPlaca().trim().toUpperCase());
         vehiculo.setDescripcion(request.getDescripcion());
+        vehiculo.setEstadoOperativo("DISPONIBLE");
         completarCampos(vehiculo, request);
         vehiculo.setActivo(true);
         vehiculo.setActualizadoEn(new Date());

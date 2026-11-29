@@ -22,7 +22,8 @@ public class Vehiculo implements EntidadFirestore {
     private String color;
     private Integer anio;
     private Double capacidadMaximaKg;
-    private String estadoOperativo = "DISPONIBLE";
+    // Sin default permisivo: documentos incompletos deben fallar cerrados.
+    private String estadoOperativo;
     private String fotoStoragePath;
     private String fotoUrl;
     private String repartidorId;

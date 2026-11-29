@@ -38,7 +38,7 @@ public class PedidoAssignmentScheduler {
 
     private synchronized Mono<Void> iniciarReintento(String origen) {
         if (ejecucionActiva != null) {
-            log.info("Reintento de pedidos omitido origen={} causa=EJECUCION_EN_CURSO", origen);
+            log.debug("Reintento de pedidos omitido origen={} causa=EJECUCION_EN_CURSO", origen);
             return ejecucionActiva.asMono();
         }
 
@@ -46,7 +46,7 @@ public class PedidoAssignmentScheduler {
         ejecucionActiva = completion;
         Mono.defer(pedidoService::asignarPedidosSinRepartidor)
                 .timeout(Duration.ofSeconds(Math.max(1L, timeoutEjecucionSegundos)))
-                .doOnSuccess(ignored -> log.info("Reintento de pedidos finalizado origen={}", origen))
+                .doOnSuccess(ignored -> log.debug("Reintento de pedidos finalizado origen={}", origen))
                 .doOnError(error -> log.error("Falló el reintento de pedidos origen={}", origen, error))
                 .doFinally(signal -> liberarEjecucion(completion))
                 .subscribe(ignored -> completion.tryEmitEmpty(), completion::tryEmitError,

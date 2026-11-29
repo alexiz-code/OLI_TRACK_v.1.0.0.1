@@ -372,7 +372,6 @@ private async initMap(): Promise<void> {
       this.map?.invalidateSize();
     });
 
-    console.info('[OLITRACK] Mapa Leaflet inicializado correctamente.');
 
   } catch (error) {
     console.error(
@@ -820,9 +819,6 @@ private async initMap(): Promise<void> {
           }
           state.ruta = null;
           state.error = 'Ruta vial no disponible. Revisa la cobertura vial y la conexión.';
-          console.warn('[OLITRACK] Falló el cálculo de una ruta OSRM.', {
-            status: error instanceof HttpErrorResponse ? error.status : 0
-          });
         })
         .finally(() => {
           this.solicitudesRutaActiva = Math.max(0, this.solicitudesRutaActiva - 1);
@@ -865,7 +861,7 @@ private async initMap(): Promise<void> {
       })
         .addTo(layer)
         .bindPopup(
-          `Pedido #${esc(state.pedidoId.slice(-6))} · ` +
+          `Pedido asignado · ` +
           `${state.ruta.distanciaKm.toFixed(2)} km · ` +
           `${Math.round(state.ruta.duracionMinutos)} min`
         );
@@ -1059,9 +1055,6 @@ private async initMap(): Promise<void> {
         this.rutaActual.set(null);
         this.drawSelectedRoute(null);
         this.errorRuta.set(this.mensajeError(error));
-        console.warn('[OLITRACK] Falló el cálculo de una ruta OSRM.', {
-          status: error instanceof HttpErrorResponse ? error.status : 0
-        });
       }
     } finally {
       if (requestId === this.generacionSolicitudManual) {
@@ -1101,9 +1094,6 @@ private async initMap(): Promise<void> {
     } catch (error) {
       if (requestId === this.generacionSolicitudComparacion) {
         this.errorRuta.set(this.mensajeError(error));
-        console.warn('[OLITRACK] Falló la comparación de rutas OSRM.', {
-          status: error instanceof HttpErrorResponse ? error.status : 0
-        });
       }
     } finally {
       if (requestId === this.generacionSolicitudComparacion) {
@@ -1114,7 +1104,7 @@ private async initMap(): Promise<void> {
 
   nombreRepartidor(repartidorId: string): string {
     const repartidor = this.repartidores().find(item => item.id === repartidorId);
-    return repartidor?.nombreUsuario || repartidor?.placaVehiculo || repartidorId;
+    return repartidor?.nombreUsuario || 'Repartidor no disponible';
   }
 
   private mensajeError(error: unknown): string {

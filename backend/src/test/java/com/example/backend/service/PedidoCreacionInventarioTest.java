@@ -78,9 +78,11 @@ class PedidoCreacionInventarioTest {
         producto.setPrecioUnitario(new BigDecimal("3.50"));
         when(productoRepository.findById("producto-1")).thenReturn(Mono.just(producto));
         java.util.concurrent.atomic.AtomicInteger saves = new java.util.concurrent.atomic.AtomicInteger();
+        when(pedidoRepository.crearConNumeroComercial(any(Pedido.class)))
+                .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
         when(pedidoRepository.save(any(Pedido.class))).thenAnswer(invocation -> saves.incrementAndGet() == 1
-                ? Mono.just(invocation.getArgument(0))
-                : Mono.error(new IllegalStateException("Firestore no disponible al guardar el reintento")));
+                ? Mono.error(new IllegalStateException("Firestore no disponible al guardar el reintento"))
+                : Mono.just(invocation.getArgument(0)));
         when(pedidoRepository.findById(anyString())).thenAnswer(invocation -> {
             Pedido saved = new Pedido();
             saved.setId(invocation.getArgument(0));
@@ -101,7 +103,8 @@ class PedidoCreacionInventarioTest {
 
         verify(inventarioService, never()).aplicarMovimientoPedido(anyString(), any(), any(Boolean.class), anyString());
         verify(inventarioVehiculoRepository, never()).confirmarEntregaPedido(anyString());
-        verify(pedidoRepository, times(2)).save(any(Pedido.class));
+        verify(pedidoRepository).crearConNumeroComercial(any(Pedido.class));
+        verify(pedidoRepository).save(any(Pedido.class));
         verify(pedidoRepository, never()).deleteById(anyString());
         verify(detallePedidoRepository, never()).deleteByPedidoId(anyString());
     }

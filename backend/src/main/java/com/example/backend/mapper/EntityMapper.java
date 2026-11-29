@@ -219,6 +219,7 @@ public class EntityMapper {
         }
         return new PedidoDTO.Response(
                 model.getId(),
+                model.getNumeroComercial(),
                 model.getClienteId(),
                 model.getRepartidorId(),
                 model.getEstado(),

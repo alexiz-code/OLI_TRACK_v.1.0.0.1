@@ -211,11 +211,11 @@ export class SupervisorOperationsComponent implements OnInit {
   }
 
   productoDeVenta(productoId: string): string {
-    return this.service.productos().find(producto => producto.id === productoId)?.nombre ?? productoId;
+    return this.service.nombreProductoVisible(productoId);
   }
 
   repartidorDeVenta(repartidorId: string): string {
-    return this.service.repartidores().find(repartidor => repartidor.id === repartidorId)?.nombreUsuario ?? repartidorId;
+    return this.service.nombreRepartidorVisible(repartidorId);
   }
 
   seleccionarCliente(cliente: Cliente): void {

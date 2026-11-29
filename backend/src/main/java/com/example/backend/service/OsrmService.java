@@ -245,7 +245,7 @@ public class OsrmService {
                     String code = className.contains("Connect") ? "OSRM_CONNECT_TIMEOUT"
                             : className.contains("ReadTimeout") ? "OSRM_RESPONSE_TIMEOUT"
                             : "OSRM_NO_DISPONIBLE";
-                    log.warn("Falló OSRM endpoint={} causa={}", endpoint, code, error);
+                    log.debug("Falló OSRM endpoint={} causa={}", endpoint, code);
                     return new OsrmOperationalException(code, HttpStatus.BAD_GATEWAY,
                             "El motor OSRM no está disponible temporalmente.", true);
                 })
@@ -253,7 +253,7 @@ public class OsrmService {
                         .maxBackoff(Duration.ofMillis(backoffMaxMs))
                         .filter(error -> error instanceof OsrmOperationalException operational
                                 && operational.isRetryable())
-                        .doBeforeRetry(signal -> log.warn("Reintentando OSRM endpoint={} causa={} intento={}",
+                        .doBeforeRetry(signal -> log.debug("Reintentando OSRM endpoint={} causa={} intento={}",
                                 endpoint, codigoFallo(signal.failure()), signal.totalRetries() + 1)))
                 .onErrorMap(reactor.core.Exceptions::isRetryExhausted,
                         error -> error.getCause() == null ? error : error.getCause())
@@ -261,7 +261,7 @@ public class OsrmService {
                 .onErrorMap(TimeoutException.class, error -> new OsrmOperationalException(
                         "OSRM_TOTAL_TIMEOUT", HttpStatus.GATEWAY_TIMEOUT,
                         "OSRM excedió el tiempo total permitido para los reintentos.", true))
-                .doFinally(signal -> log.info("OSRM endpoint={} resultado={} latenciaMs={}", endpoint, signal,
+                .doFinally(signal -> log.debug("OSRM endpoint={} resultado={} latenciaMs={}", endpoint, signal,
                         TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)));
     }
 

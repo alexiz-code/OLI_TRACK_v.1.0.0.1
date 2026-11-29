@@ -54,6 +54,42 @@ export class OlitrackService {
     return url;
   }
 
+  etiquetaPedido(pedido: Pick<Pedido, 'numeroComercial' | 'creadoEn'>): string {
+    if (pedido.numeroComercial?.trim()) return pedido.numeroComercial;
+    const fecha = new Date(pedido.creadoEn);
+    return Number.isNaN(fecha.getTime())
+      ? 'Pedido histórico'
+      : `Pedido del ${new Intl.DateTimeFormat('es-PE', { dateStyle: 'medium' }).format(fecha)}`;
+  }
+
+  nombreUsuarioVisible(usuarioId?: string): string {
+    if (!usuarioId) return 'Responsable no disponible';
+    return this.users().find(usuario => usuario.id === usuarioId)?.nombre || 'Responsable no disponible';
+  }
+
+  nombreClienteVisible(clienteId?: string): string {
+    if (!clienteId) return 'Cliente no disponible';
+    const cliente = this.clientes().find(item => item.id === clienteId);
+    const nombreUsuario = cliente?.usuarioId
+      ? this.users().find(usuario => usuario.id === cliente.usuarioId)?.nombre
+      : undefined;
+    return nombreUsuario || cliente?.nombreNegocio || 'Cliente no disponible';
+  }
+
+  nombreRepartidorVisible(repartidorId?: string): string {
+    if (!repartidorId) return 'Sin repartidor asignado';
+    const repartidor = this.repartidores().find(item => item.id === repartidorId);
+    const nombreUsuario = repartidor?.usuarioId
+      ? this.users().find(usuario => usuario.id === repartidor.usuarioId)?.nombre
+      : undefined;
+    return nombreUsuario || repartidor?.nombreUsuario || 'Repartidor no disponible';
+  }
+
+  nombreProductoVisible(productoId?: string): string {
+    if (!productoId) return 'Producto no disponible';
+    return this.productos().find(producto => producto.id === productoId)?.nombre || 'Producto no disponible';
+  }
+
   // ============================================================
   // HELPERS HTTP
   // ============================================================
@@ -978,10 +1014,6 @@ export class OlitrackService {
 
 async crearClientePerfil(request: ClienteCrearRequest): Promise<Cliente> {
 
-  console.log(
-    '[OlitrackService] Creando perfil de cliente...',
-    request
-  );
 
   try {
 
@@ -995,10 +1027,6 @@ async crearClientePerfil(request: ClienteCrearRequest): Promise<Cliente> {
       cliente
     );
 
-    console.log(
-      '[OlitrackService] Perfil de cliente creado correctamente:',
-      cliente
-    );
 
     return cliente;
 
@@ -1045,9 +1073,6 @@ async reloadClienteProfile(): Promise<void> {
 
   try {
 
-    console.log(
-      '[OlitrackService] Cargando perfil de cliente...'
-    );
 
     const perfil =
       await this.get<Cliente>(
@@ -1058,10 +1083,6 @@ async reloadClienteProfile(): Promise<void> {
       perfil
     );
 
-    console.log(
-      '[OlitrackService] Perfil de cliente cargado:',
-      perfil
-    );
 
   } catch (error) {
 

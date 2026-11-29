@@ -544,34 +544,14 @@ export class AdminDashboardComponent {
   nombreCliente(
     clienteId: string
   ): string {
-
-    return (
-      this.service
-        .clientes()
-        .find(
-          cliente =>
-            cliente.id === clienteId
-        )
-        ?.nombreNegocio ??
-      clienteId
-    );
+    return this.service.nombreClienteVisible(clienteId);
 
   }
 
   nombreUsuarioRepartidor(
     repartidor: Repartidor
   ): string {
-
-    return (
-      this.service
-        .users()
-        .find(
-          usuario =>
-            usuario.id === repartidor.usuarioId
-        )
-        ?.nombre ??
-      `Repartidor ${repartidor.id}`
-    );
+    return this.service.nombreRepartidorVisible(repartidor.id);
 
   }
 
@@ -643,11 +623,11 @@ export class AdminDashboardComponent {
   }
 
   productoDeVenta(productoId: string): string {
-    return this.service.productos().find(producto => producto.id === productoId)?.nombre ?? productoId;
+    return this.service.nombreProductoVisible(productoId);
   }
 
   repartidorDeVenta(repartidorId: string): string {
-    return this.service.repartidores().find(repartidor => repartidor.id === repartidorId)?.nombreUsuario ?? repartidorId;
+    return this.service.nombreRepartidorVisible(repartidorId);
   }
 
   seleccionarRepartidor(

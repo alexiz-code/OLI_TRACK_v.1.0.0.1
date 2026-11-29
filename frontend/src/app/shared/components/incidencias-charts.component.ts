@@ -173,7 +173,7 @@ const TIPOS_INCIDENCIA: {
                       {{ nombreRepartidor(incidencia.repartidorId) }}
                     </td>
                     <td class="whitespace-nowrap px-4 py-3 font-mono text-slate-600">
-                      #{{ incidencia.pedidoId.slice(-6) }}
+                      {{ incidencia.pedidoId ? 'Pedido asociado' : 'Sin pedido asociado' }}
                     </td>
                     <td class="whitespace-nowrap px-4 py-3 text-slate-700">
                       {{ etiquetaTipo(incidencia.tipo) }}
@@ -281,9 +281,7 @@ export class IncidenciasChartsComponent {
   nombreRepartidor(repartidorId: string): string {
     const repartidor = this.repartidores().find(item => item.id === repartidorId);
     const usuario = this.usuarios().find(item => item.id === repartidor?.usuarioId);
-    return usuario?.nombre
-      ?? repartidor?.placaVehiculo
-      ?? `Repartidor #${repartidorId.slice(-6)}`;
+    return usuario?.nombre ?? repartidor?.nombreUsuario ?? 'Repartidor no disponible';
   }
 
   private resumir(incidencias: Incidencia[]): IncidenciaSerie[] {

@@ -34,6 +34,7 @@ export interface HistorialEstado {
 
 export interface Pedido {
   id: string;
+  numeroComercial?: string;
   clienteId: string;
   repartidorId?: string;
   estado: EstadoPedido;

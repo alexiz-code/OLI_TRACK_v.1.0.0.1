@@ -301,18 +301,18 @@ public class PedidoService {
         return Mono.defer(() -> uidActual()
                         .flatMap(uid -> {
                             agregarHistorial(pedido, EstadoPedido.PENDIENTE, uid, "Pedido registrado");
-                            return pedidoRepository.save(pedido);
+                            return pedidoRepository.crearConNumeroComercial(pedido);
                         })
                         .flatMap(guardado -> guardarDetalle(guardado, lineas)
                                 .then(notificarCliente(
                                         guardado,
                                         "Pedido registrado",
-                                        "Recibimos tu pedido #" + corto(guardado.getId()) + ". Te avisaremos cuando cambie de estado."
+                                        "Recibimos tu pedido " + guardado.getNumeroComercial() + ". Te avisaremos cuando cambie de estado."
                                 ))
                                 .thenReturn(mapper.toDTO(guardado, lineas))
                                 .flatMap(response -> asignarRepartidorAutomatico(guardado.getId())
                                         .onErrorResume(error -> {
-                                            log.warn("La asignación automática del pedido {} quedó pendiente", guardado.getId(), error);
+                                            log.debug("La asignación automática quedó pendiente codigo={}", codigoFalloAsignacion(error));
                                             return registrarFalloAsignacion(guardado.getId(), error)
                                                     .onErrorResume(registroError -> {
                                                         log.error("No se pudo persistir el reintento del pedido {}; el pedido permanece guardado",
@@ -354,6 +354,12 @@ public class PedidoService {
                             : new Date(System.currentTimeMillis() + demoraSegundos * 1000));
                     return pedidoRepository.save(pedido).then();
                 });
+    }
+
+    private String codigoFalloAsignacion(Throwable error) {
+        if (error instanceof AsignacionPendienteException pendiente) return pendiente.getCodigo();
+        if (error instanceof OsrmOperationalException osrm) return osrm.getCode();
+        return "ERROR_DE_ASIGNACION";
     }
 
     private Mono<DetallePedidoDTO> resolverLinea(DetallePedidoDTO linea) {
@@ -713,7 +719,7 @@ public class PedidoService {
                             .collectList()
                             .flatMapMany(disponibles -> ordenarCandidatosPorEta(disponibles, destino))
                             .concatMap(repartidor -> asignarRepartidor(pedidoId, repartidor.getId(), false)
-                                    .doOnError(error -> log.warn(
+                                    .doOnError(error -> log.debug(
                                             "Candidato rechazado pedidoId={} repartidorId={} vehiculoId={} estado={} gpsValido={} motivo={}",
                                             pedidoId, repartidor.getId(), repartidor.getVehiculoId(), repartidor.getEstado(),
                                             GpsElegibilidad.ubicacionReciente(

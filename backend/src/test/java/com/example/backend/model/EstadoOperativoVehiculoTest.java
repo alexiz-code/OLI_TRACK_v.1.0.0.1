@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class EstadoOperativoVehiculoTest {
     @Test
@@ -25,5 +26,16 @@ class EstadoOperativoVehiculoTest {
         assertEquals("VEHICULO_INACTIVO", EstadoOperativoVehiculo.codigoRechazo("INACTIVO"));
         assertEquals("VEHICULO_BLOQUEADO", EstadoOperativoVehiculo.codigoRechazo("BLOQUEADO"));
         assertEquals("ESTADO_VEHICULO_INVALIDO", EstadoOperativoVehiculo.codigoRechazo("EN_RUTA"));
+    }
+
+    @Test
+    void resuelveCampoLegadoSinConvertirDesconocidosEnDisponibles() {
+        assertEquals("DISPONIBLE", EstadoOperativoVehiculo.resolver(null, "disponible"));
+        assertEquals("MANTENIMIENTO", EstadoOperativoVehiculo.resolver(null, "MANTENIMIENTO"));
+        assertEquals("DISPONIBLE", EstadoOperativoVehiculo.resolver("disponible", "MANTENIMIENTO"));
+        assertEquals("ESTADO_ANTIGUO", EstadoOperativoVehiculo.resolver(null, "estado_antiguo"));
+        assertNull(EstadoOperativoVehiculo.resolver(null, null));
+        assertFalse(EstadoOperativoVehiculo.permiteAsignacion(
+                EstadoOperativoVehiculo.resolver(null, "ACTIVO")));
     }
 }

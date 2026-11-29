@@ -30,6 +30,7 @@ public final class Colecciones {
     public static final String RESERVAS_STOCK = "reservasStock";
     public static final String OPERACIONES_VEHICULO = "operacionesInventarioVehiculo";
     public static final String VENTAS_LIBRES = "ventasLibres";
+    public static final String SECUENCIAS_PEDIDOS = "secuenciasPedidos";
 
     private Colecciones() {
     }

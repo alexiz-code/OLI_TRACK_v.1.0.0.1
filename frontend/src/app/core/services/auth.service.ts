@@ -146,7 +146,6 @@ export class AuthService {
 
     const correo = email.trim().toLowerCase();
 
-    console.log('[AuthService] Iniciando sesión...');
 
     this.cargandoSesionSubject.next(true);
 
@@ -156,13 +155,8 @@ export class AuthService {
         correo,
         password
       );
-
       const uid = credential.user.uid;
 
-      console.log(
-        '[AuthService] Firebase autenticó el UID:',
-        uid
-      );
 
       // No esperamos a que el observador lo haga por separado.
       // Si ya está cargando este mismo UID, reutilizamos esa petición.
@@ -174,7 +168,6 @@ export class AuthService {
         );
       }
 
-      console.log('[AuthService] Perfil de OLITRACK listo.');
 
     } catch (error: any) {
       console.error(
@@ -198,7 +191,6 @@ export class AuthService {
     request: RegistroRequest
   ): Promise<Usuario> {
 
-    console.log('[AuthService] Registrando nuevo cliente...');
 
     const url = `${environment.apiUrl}/auth/registro`;
 
@@ -209,9 +201,6 @@ export class AuthService {
         )
       );
 
-      console.log(
-        '[AuthService] Cuenta registrada correctamente.'
-      );
 
       return usuario;
 
@@ -263,7 +252,6 @@ export class AuthService {
 
       this.limpiarUsuarioEnMemoria();
 
-      console.log('[AuthService] Estado local limpiado.');
 
     } catch (error) {
       this.limpiarUsuarioEnMemoria();
@@ -353,7 +341,6 @@ export class AuthService {
   ): Promise<void> {
 
     try {
-      console.log('[AuthService] Obteniendo perfil propio...');
 
       const usuario = await firstValueFrom(
         this.http.get<Usuario>(
@@ -382,13 +369,6 @@ export class AuthService {
       this.uidPerfilCargado = uidEsperado;
       this.sincronizarRutaConRol(usuario);
 
-      console.log(
-        '[AuthService] Perfil de usuario cargado.',
-        {
-          uid: uidEsperado,
-          rol: usuario.rol
-        }
-      );
 
     } catch (error) {
       // No borrar los datos de una sesión más reciente.

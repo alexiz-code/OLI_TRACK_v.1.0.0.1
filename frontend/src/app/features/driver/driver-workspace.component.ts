@@ -198,7 +198,7 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
   }
 
   productoPorId(productoId: string): string {
-    return this.service.productos().find(producto => producto.id === productoId)?.nombre ?? productoId;
+    return this.service.nombreProductoVisible(productoId);
   }
 
   disponibleProducto(productoId: string): number {
@@ -383,7 +383,7 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
       this.service.triggerToast(
         'SUCCESS',
         'Entrega confirmada',
-        `Siguiente parada: pedido #${siguiente.id.slice(-6)} · ${siguiente.direccionEntrega}`
+        `Siguiente parada: ${this.service.etiquetaPedido(siguiente)} · ${siguiente.direccionEntrega}`
       );
     } else {
       this.service.triggerToast('SUCCESS', 'Entrega confirmada', 'Todas las entregas asignadas han sido completadas.');

@@ -11,6 +11,12 @@ import org.springframework.beans.factory.annotation.Value;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.Date;
+import java.util.Map;
+
 @Repository
 public class PedidoRepository extends FirestoreRepository<Pedido> {
 
@@ -33,6 +39,23 @@ public class PedidoRepository extends FirestoreRepository<Pedido> {
 
     public Flux<Pedido> findByEstado(EstadoPedido estado) {
         return findByField("estado", estado.name());
+    }
+
+    /** Crea el pedido y reserva un número legible en la misma transacción. */
+    public Mono<Pedido> crearConNumeroComercial(Pedido pedido) {
+        LocalDate hoy = LocalDate.now(ZoneId.of("America/Lima"));
+        String fecha = hoy.format(DateTimeFormatter.BASIC_ISO_DATE);
+        DocumentReference contadorRef = firestore.collection(Colecciones.SECUENCIAS_PEDIDOS).document(fecha);
+        DocumentReference pedidoRef = collection().document(pedido.getId());
+        return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot contador = transaction.get(contadorRef).get();
+            long siguiente = Math.addExact(contador.exists() && contador.getLong("secuencia") != null
+                    ? contador.getLong("secuencia") : 0L, 1L);
+            pedido.setNumeroComercial("PED-" + fecha + "-" + String.format("%06d", siguiente));
+            transaction.set(pedidoRef, pedido);
+            transaction.set(contadorRef, Map.of("secuencia", siguiente, "actualizadoEn", new Date()));
+            return pedido;
+        }));
     }
 
     public Mono<Boolean> iniciarAsignacion(String pedidoId, String token) {
