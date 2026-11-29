@@ -1,6 +1,7 @@
 package com.example.backend.security;
 
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.web.server.authentication.ServerAuthenticationConverter;
 import org.springframework.util.StringUtils;
@@ -18,6 +19,11 @@ public class FirebaseAuthenticationConverter implements ServerAuthenticationConv
 
     @Override
     public Mono<Authentication> convert(ServerWebExchange exchange) {
+        if (exchange.getRequest().getMethod() == HttpMethod.POST
+                && "/internal/jobs/pedidos/reintentar".equals(exchange.getRequest().getPath().value())) {
+            // El controlador verifica el OIDC de Cloud Scheduler directamente.
+            return Mono.empty();
+        }
         String header = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
 
         if (!StringUtils.hasText(header) || !header.startsWith(PREFIJO_BEARER)) {

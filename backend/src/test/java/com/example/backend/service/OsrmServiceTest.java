@@ -169,6 +169,38 @@ class OsrmServiceTest {
     }
 
     @Test
+    void presupuestoTotalOSRMIncluyeIntentosYBackoffSinExtenderElLimiteConfigurado() {
+        AtomicInteger calls = new AtomicInteger();
+        ExchangeFunction exchange = request -> {
+            calls.incrementAndGet();
+            return Mono.delay(Duration.ofMillis(200)).map(ignored -> ClientResponse.create(HttpStatus.OK)
+                    .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                    .body("{\"code\":\"Ok\",\"routes\":[{\"distance\":1,\"duration\":1,"
+                            + "\"geometry\":{\"coordinates\":[[-74.22,-13.16],[-74.21,-13.15]]}}]}")
+                    .build());
+        };
+        OsrmProperties properties = new OsrmProperties();
+        properties.setConnectTimeoutMs(100);
+        properties.setResponseTimeoutMs(100);
+        properties.setTimeoutMs(500);
+        properties.setRetries(2);
+        properties.setRetryBackoffMs(250);
+        OsrmService service = new OsrmService(WebClient.builder().baseUrl("http://localhost:5000")
+                .exchangeFunction(exchange).build(), properties, mock(RepartidorRepository.class), null, null);
+        long startedAt = System.nanoTime();
+
+        StepVerifier.create(service.calcularRuta(new UbicacionDTO(-13.16, -74.22),
+                        new UbicacionDTO(-13.15, -74.21)))
+                .expectErrorMatches(error -> error instanceof OsrmOperationalException operational
+                        && "OSRM_TOTAL_TIMEOUT".equals(operational.getCode()))
+                .verify(Duration.ofSeconds(2));
+
+        long elapsedMs = Duration.ofNanos(System.nanoTime() - startedAt).toMillis();
+        org.junit.jupiter.api.Assertions.assertTrue(elapsedMs < 900, "el presupuesto excedió el límite con margen");
+        org.junit.jupiter.api.Assertions.assertTrue(calls.get() <= 3, "no se permiten intentos fuera del presupuesto");
+    }
+
+    @Test
     void usaLaURLCanonicaOSRMComoAudienciaDelIdToken() {
         String audience = "https://osrm-ayacucho-test-nbnprskwlq-uc.a.run.app";
         String token = jwt(audience);

@@ -7,11 +7,17 @@ import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.DocumentReference;
 import com.google.cloud.firestore.DocumentSnapshot;
 import org.springframework.stereotype.Repository;
+import org.springframework.beans.factory.annotation.Value;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 @Repository
 public class PedidoRepository extends FirestoreRepository<Pedido> {
+
+    @Value("${app.pedidos.asignacion-lease-ms:90000}")
+    private long asignacionLeaseMs = 90000;
+    @Value("${app.pedidos.asignacion-reintento-timeout-ms:70000}")
+    private long asignacionRetryTimeoutMs = 70000;
 
     public PedidoRepository(Firestore firestore) {
         super(firestore, Colecciones.PEDIDOS, Pedido.class);
@@ -38,8 +44,10 @@ public class PedidoRepository extends FirestoreRepository<Pedido> {
             java.util.Date ahora = new java.util.Date();
             java.util.Date bloqueadoHasta = snapshot.getDate("asignacionBloqueadaHasta");
             if (bloqueadoHasta != null && bloqueadoHasta.after(ahora)) return false;
+            long leaseEfectivoMs = Math.max(Math.max(1_000L, asignacionLeaseMs),
+                    Math.max(1_000L, asignacionRetryTimeoutMs) + 20_000L);
             transaction.update(ref, "asignacionToken", token,
-                    "asignacionBloqueadaHasta", new java.util.Date(ahora.getTime() + 60_000));
+                    "asignacionBloqueadaHasta", new java.util.Date(ahora.getTime() + leaseEfectivoMs));
             return true;
         }));
     }

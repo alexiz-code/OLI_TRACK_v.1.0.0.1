@@ -226,7 +226,15 @@ public class OsrmService {
                     .flatMap(token -> enviar(request.headers(headers -> headers.setBearerAuth(token))));
         }
 
-        long intentoTimeoutMs = properties.getConnectTimeoutMs() + properties.getResponseTimeoutMs() + 100L;
+        int intentosMaximos = properties.getRetries() + 1;
+        long timeoutTotalMs = Math.max(100L, properties.getTimeoutMs());
+        long backoffMaxMs = properties.getRetries() == 0 ? 1L
+                : Math.max(1L, Math.min(properties.getRetryBackoffMs(),
+                        timeoutTotalMs / (2L * intentosMaximos)));
+        long presupuestoIntentoMs = Math.max(1L,
+                (timeoutTotalMs - properties.getRetries() * backoffMaxMs) / intentosMaximos);
+        long timeoutTransporteMs = properties.getConnectTimeoutMs() + properties.getResponseTimeoutMs() + 100L;
+        long intentoTimeoutMs = Math.min(timeoutTransporteMs, presupuestoIntentoMs);
         return response
                 .timeout(Duration.ofMillis(intentoTimeoutMs))
                 .onErrorMap(TimeoutException.class, error ->
@@ -241,7 +249,8 @@ public class OsrmService {
                     return new OsrmOperationalException(code, HttpStatus.BAD_GATEWAY,
                             "El motor OSRM no está disponible temporalmente.", true);
                 })
-                .retryWhen(Retry.backoff(properties.getRetries(), Duration.ofMillis(properties.getRetryBackoffMs()))
+                .retryWhen(Retry.backoff(properties.getRetries(), Duration.ofMillis(backoffMaxMs))
+                        .maxBackoff(Duration.ofMillis(backoffMaxMs))
                         .filter(error -> error instanceof OsrmOperationalException operational
                                 && operational.isRetryable())
                         .doBeforeRetry(signal -> log.warn("Reintentando OSRM endpoint={} causa={} intento={}",

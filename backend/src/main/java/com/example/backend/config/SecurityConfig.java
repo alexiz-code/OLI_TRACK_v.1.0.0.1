@@ -142,6 +142,9 @@ public class SecurityConfig {
                                 "CLIENTE"
                         )
 
+                        // La ruta valida OIDC de Cloud Scheduler en el controlador; no usa Firebase.
+                        .pathMatchers(HttpMethod.POST, "/internal/jobs/pedidos/reintentar").permitAll()
+
                         // Todo lo demás necesita autenticación
                         .anyExchange().authenticated()
                 )

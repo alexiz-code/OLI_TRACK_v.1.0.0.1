@@ -104,6 +104,8 @@ public class PedidoService {
     private final EntityMapper mapper;
     @org.springframework.beans.factory.annotation.Value("${app.pedidos.gps-max-age-minutes:10}")
     private long gpsMaxAgeMinutes = 10;
+    @org.springframework.beans.factory.annotation.Value("${app.pedidos.asignacion-reintento-timeout-ms:70000}")
+    private long timeoutReintentoPorPedidoMs = 70000;
 
     public PedidoService(PedidoRepository pedidoRepository,
                          DetallePedidoRepository detallePedidoRepository,
@@ -326,6 +328,11 @@ public class PedidoService {
     private Mono<Void> registrarFalloAsignacion(String pedidoId, Throwable error) {
         return pedidoRepository.findById(pedidoId)
                 .flatMap(pedido -> {
+                    if (StringUtils.hasText(pedido.getRepartidorId())
+                            || pedido.getEstado() == EstadoPedido.ENTREGADO
+                            || pedido.getEstado() == EstadoPedido.CANCELADO) {
+                        return Mono.empty();
+                    }
                     int intentos = pedido.getIntentosAsignacion() == null ? 1 : pedido.getIntentosAsignacion() + 1;
                     long demoraSegundos = Math.min(300L, 30L * (1L << Math.min(intentos - 1, 4)));
                     String codigo = error instanceof AsignacionPendienteException pendiente
@@ -834,12 +841,18 @@ public class PedidoService {
                 .filter(pedido -> pedido.getProximoIntentoAsignacion() == null
                         || !pedido.getProximoIntentoAsignacion().after(ahora))
                 .filter(pedido -> coordenadasValidas(pedido.getUbicacionEntrega()))
-                .concatMap(pedido -> asignarRepartidorAutomatico(pedido.getId())
+                .flatMap(pedido -> asignarRepartidorAutomatico(pedido.getId())
+                        .timeout(Duration.ofMillis(Math.max(1000L, timeoutReintentoPorPedidoMs)))
                         .onErrorResume(error -> {
                             log.warn("No se pudo reintentar la asignación del pedido {}", pedido.getId(), error);
                             return registrarFalloAsignacion(pedido.getId(), error)
+                                    .onErrorResume(registroError -> {
+                                        log.error("No se pudo guardar el motivo del pedido {}; queda para el siguiente ciclo",
+                                                pedido.getId(), registroError);
+                                        return Mono.empty();
+                                    })
                                     .then(Mono.<PedidoDTO.Response>empty());
-                        }))
+                        }), 3)
                 .then();
     }
 
