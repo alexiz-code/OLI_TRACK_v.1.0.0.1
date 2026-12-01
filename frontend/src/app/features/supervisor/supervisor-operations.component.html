@@ -211,6 +211,21 @@
 
                     }
 
+                    @if (p.modalidadReparto === 'MULTIPLE') {
+                      <div class="mt-2 rounded-lg border border-violet-200 bg-violet-50 p-2 text-xs">
+                        <p class="font-bold text-violet-900">Reparto compartido · {{ p.entregasParciales?.length ?? 0 }} motos</p>
+                        @for (entrega of p.entregasParciales ?? []; track entrega.id) {
+                          <p class="mt-1 text-violet-800">
+                            {{ service.nombreRepartidorVisible(entrega.repartidorId) }} · {{ entrega.estado }} ·
+                            @for (linea of entrega.productos; track linea.productoId) { {{ linea.cantidadEntregada }}/{{ linea.cantidadAsignada }} }
+                          </p>
+                          @if (entrega.estado === 'FALLIDA' || entrega.estado === 'PENDIENTE_RESOLUCION') {
+                            <app-entrega-parcial-resolucion [pedido]="p" [entrega]="entrega" />
+                          }
+                        }
+                      </div>
+                    }
+
                   </div>
 
 
@@ -218,7 +233,7 @@
                     class="text-base font-black
                            text-slate-900"
                   >
-                    S/. {{ p.total.toFixed(2) }}
+                    S/. {{ formatNumber(p.total, 2) }}
                   </span>
 
                 </div>
@@ -626,7 +641,7 @@
                   class="text-2xl font-black
                          text-blue-700 mt-1"
                 >
-                  {{ d.tiempoPromedioMinutos.toFixed(0) }}
+                  {{ formatNumber(d.tiempoPromedioMinutos) }}
                   min
                 </p>
 
@@ -753,7 +768,7 @@
                       </td>
 
                       <td class="py-2">
-                        {{ r.tiempoPromedioMinutos.toFixed(0) }}
+                        {{ formatNumber(r.tiempoPromedioMinutos) }}
                       </td>
 
                     </tr>

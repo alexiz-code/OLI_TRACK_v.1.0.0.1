@@ -12,10 +12,12 @@ import com.example.backend.repository.PedidoRepository;
 import com.example.backend.repository.RepartidorRepository;
 import com.example.backend.repository.VehiculoRepository;
 import com.example.backend.repository.UsuarioRepository;
+import com.example.backend.repository.EntregaParcialRepository;
 import com.example.backend.service.NotificacionService;
 import com.example.backend.model.Rol;
 import com.example.backend.model.Usuario;
 import com.example.backend.model.Vehiculo;
+import com.example.backend.model.EstadoEntregaParcial;
 import org.springframework.stereotype.Service;
 import org.springframework.http.HttpStatus;
 import reactor.core.publisher.Flux;
@@ -32,12 +34,14 @@ public class IncidenciaService {
     private final RepartidorRepository repartidorRepository;
     private final VehiculoRepository vehiculoRepository;
     private final UsuarioRepository usuarioRepository;
+    private final EntregaParcialRepository entregaParcialRepository;
     private final NotificacionService notificacionService;
     private final AuditService auditService;
 
     public IncidenciaService(IncidenciaRepository incidenciaRepository, PedidoRepository pedidoRepository, EntityMapper mapper,
                              RepartidorRepository repartidorRepository, VehiculoRepository vehiculoRepository,
-                             UsuarioRepository usuarioRepository, NotificacionService notificacionService,
+                             UsuarioRepository usuarioRepository, EntregaParcialRepository entregaParcialRepository,
+                             NotificacionService notificacionService,
                              AuditService auditService) {
         this.incidenciaRepository = incidenciaRepository;
         this.pedidoRepository = pedidoRepository;
@@ -45,6 +49,7 @@ public class IncidenciaService {
         this.repartidorRepository = repartidorRepository;
         this.vehiculoRepository = vehiculoRepository;
         this.usuarioRepository = usuarioRepository;
+        this.entregaParcialRepository = entregaParcialRepository;
         this.notificacionService = notificacionService;
         this.auditService = auditService;
     }
@@ -83,13 +88,24 @@ public class IncidenciaService {
         return pedidoRepository.findById(request.getPedidoId())
                 .switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Pedido", request.getPedidoId())))
                 .flatMap(pedido -> {
-                    if (!repartidorId.equals(pedido.getRepartidorId())) {
-                        return Mono.error(new OperacionInvalidaException(
-                                "Solo el repartidor asignado puede registrar una incidencia de este pedido"));
+                    if (repartidorId.equals(pedido.getRepartidorId())) {
+                        return incidenciaRepository.save(mapper.toModel(request, repartidorId))
+                                .map(mapper::toDTO);
                     }
-                    return incidenciaRepository.save(mapper.toModel(request, repartidorId));
-                })
-                .map(mapper::toDTO);
+                    return entregaParcialRepository.findByPedidoId(pedido.getId())
+                            .filter(entrega -> repartidorId.equals(entrega.getRepartidorId()))
+                            .filter(entrega -> entrega.getEstado() == EstadoEntregaParcial.ASIGNADA
+                                    || entrega.getEstado() == EstadoEntregaParcial.PREPARADA
+                                    || entrega.getEstado() == EstadoEntregaParcial.EN_CAMINO)
+                            .next()
+                            .switchIfEmpty(Mono.error(new OperacionInvalidaException(
+                                    "Solo el repartidor asignado a una entrega activa puede registrar una incidencia")))
+                            .flatMap(entrega -> {
+                                Incidencia incidencia = mapper.toModel(request, repartidorId);
+                                incidencia.setEntregaParcialId(entrega.getId());
+                                return incidenciaRepository.save(incidencia).map(mapper::toDTO);
+                            });
+                });
     }
 
     /** El supervisor puede registrar una incidencia sobre cualquier pedido (HU-043). */

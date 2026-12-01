@@ -528,6 +528,18 @@
                           >
                             {{ pedido.estado }}
                           </span>
+                          @if (pedido.modalidadReparto === 'MULTIPLE') {
+                            <p class="mt-1 text-xs font-semibold text-violet-700">
+                              {{ pedido.progresoProductos?.reduce((suma, item) => suma + item.cantidadEntregada, 0) ?? 0 }} entregadas ·
+                              {{ pedido.progresoProductos?.reduce((suma, item) => suma + item.cantidadPendiente, 0) ?? 0 }} pendientes ·
+                              {{ pedido.entregasParciales?.length ?? 0 }} motos
+                            </p>
+                            @for (entrega of pedido.entregasParciales ?? []; track entrega.id) {
+                              @if (entrega.estado === 'FALLIDA' || entrega.estado === 'PENDIENTE_RESOLUCION') {
+                                <app-entrega-parcial-resolucion [pedido]="pedido" [entrega]="entrega" />
+                              }
+                            }
+                          }
 
                         </td>
 
@@ -938,6 +950,10 @@
 
                           <div class="font-semibold text-slate-800">
                             {{ producto.nombre }}
+                          </div>
+                          <div class="mt-1 text-xs" [class.text-emerald-700]="producto.pesoUnitarioKg" [class.text-amber-700]="!producto.pesoUnitarioKg">
+                            @if (producto.pesoUnitarioKg) { {{ producto.pesoUnitarioKg }} kg / unidad }
+                            @else { Peso sin configurar; capacidad pendiente }
                           </div>
 
                           @if (producto.descripcion) {
@@ -1736,6 +1752,15 @@
 
               </div>
 
+            </div>
+
+            <div>
+              <label class="mb-1.5 block text-sm font-semibold text-slate-700">
+                Peso unitario real (kg)
+              </label>
+              <input type="number" [(ngModel)]="productoForm.pesoUnitarioKg" name="productoPesoKg" [class]="campo"
+                     min="0.000001" step="0.001" placeholder="Dejar vacío si falta verificar" />
+              <p class="mt-1 text-xs text-slate-500">No ingreses estimaciones. Si la moto tiene capacidad configurada y carga sin pesos, se bloqueará la asignación.</p>
             </div>
 
             <div>

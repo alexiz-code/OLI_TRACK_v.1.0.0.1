@@ -3,6 +3,11 @@ package com.example.backend.dto;
 import com.example.backend.model.EstadoPedido;
 import com.example.backend.model.MetodoPago;
 import com.example.backend.model.TipoIncidencia;
+import com.example.backend.model.EstadoEntregaParcial;
+import com.example.backend.model.AccionResolucionEntrega;
+import com.example.backend.model.ResolucionEntregaParcial;
+import com.example.backend.model.ModalidadReparto;
+import com.example.backend.model.ProgresoProductoPedido;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -87,6 +92,29 @@ public class PedidoDTO {
         private TipoIncidencia tipo;
     }
 
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ResolverEntregaRequest {
+        @NotBlank(message = "La clave idempotente es obligatoria")
+        private String idempotencyKey;
+        @NotNull(message = "La acción de resolución es obligatoria")
+        private AccionResolucionEntrega accion;
+        @NotBlank(message = "El motivo de resolución es obligatorio")
+        private String motivo;
+        /** Requerido para declarar transferencia, retorno o pérdida confirmada físicamente. */
+        private Boolean confirmacionFisica;
+        /** True only after a physical motorcycle-to-motorcycle transfer. */
+        private Boolean transferenciaFisica;
+        /** Obligatorio solo para REASIGNAR_OTRA_MOTO. */
+        private String nuevoRepartidorId;
+
+        public ResolverEntregaRequest(String idempotencyKey, AccionResolucionEntrega accion, String motivo,
+                Boolean confirmacionFisica, String nuevoRepartidorId) {
+            this(idempotencyKey, accion, motivo, confirmacionFisica, Boolean.FALSE, nuevoRepartidorId);
+        }
+    }
+
     /** Edición permitida solo mientras el pedido sigue PENDIENTE (no cambia productos). */
     @Data
     @NoArgsConstructor
@@ -169,6 +197,52 @@ public class PedidoDTO {
         private Long tiempoAtencionMinutos;
         private Long ordenEntrega;
         private Date asignadoEn;
+        private ModalidadReparto modalidadReparto;
+        private List<ProgresoProductoPedido> progresoProductos;
+        private List<EntregaParcialResponse> entregasParciales;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class LineaEntregaParcialResponse {
+        private String productoId;
+        private Integer cantidadAsignada;
+        private Integer cantidadEntregada;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class EntregaParcialResponse {
+        private String id;
+        private String pedidoId;
+        private String repartidorId;
+        private String vehiculoId;
+        private UbicacionDTO ubicacionRepartidor;
+        private List<LineaEntregaParcialResponse> productos;
+        private EstadoEntregaParcial estado;
+        private String reservaId;
+        private Date asignadoEn;
+        private Date inicioOperativoEn;
+        private Date llegadaEn;
+        private Date entregadoEn;
+        private List<String> incidencias;
+        private String motivoEntregaFallida;
+        private List<HistorialEntregaParcialResponse> historialEstados;
+        private String operacionId;
+        private String reservaEstado;
+        private List<ResolucionEntregaParcial> resoluciones;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class HistorialEntregaParcialResponse {
+        private EstadoEntregaParcial estado;
+        private Date fecha;
+        private String usuarioId;
+        private String comentario;
     }
 
     /** Alertas para el supervisor (HU-048, HU-049). */

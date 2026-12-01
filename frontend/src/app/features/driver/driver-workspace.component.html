@@ -204,7 +204,7 @@
               <span
                 class="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800"
               >
-                {{ p.estado }}
+                {{ estadoEntrega(p) }}
               </span>
 
             </div>
@@ -304,7 +304,13 @@
               class="pt-2 flex items-center gap-2 flex-wrap"
             >
 
-              @if (p.estado === 'ENTREGA_FALLIDA') {
+              @if (p.modalidadReparto === 'MULTIPLE' && estadoEntrega(p) === 'FALLIDA') {
+                <div class="w-full rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs text-orange-800">
+                  Entrega fallida. Las cantidades reservadas siguen pendientes de resolución y no se liberaron automáticamente.
+                </div>
+              }
+
+              @if (p.modalidadReparto !== 'MULTIPLE' && p.estado === 'ENTREGA_FALLIDA') {
                 <div class="w-full rounded-xl border border-orange-200 bg-orange-50 p-3 text-xs text-orange-800">
                   Esta entrega requiere resolución y mantiene ocupada la moto. Puedes reanudarla cuando estés listo.
                 </div>
@@ -318,12 +324,23 @@
                 </button>
               }
 
+              @if (p.modalidadReparto === 'MULTIPLE' && (estadoEntrega(p) === 'ASIGNADA' || estadoEntrega(p) === 'PREPARADA')) {
+                <button
+                  type="button"
+                  (click)="cambiarEstado(p.id, 'EN_CAMINO')"
+                  [disabled]="guardandoEstado()"
+                  class="flex-1 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  Iniciar mi ruta
+                </button>
+              }
+
               <!-- PASO 3: MARCAR LLEGADA -->
 
               <button
                 *ngIf="
-                  p.estado === 'EN_CAMINO' &&
-                  !p.llegadaEn
+                  estadoEntrega(p) === 'EN_CAMINO' &&
+                  !llegadaPedido(p)
                 "
                 type="button"
                 (click)="marcarLlegada(p.id)"
@@ -336,7 +353,7 @@
               <!-- PASO 4: CONFIRMAR ENTREGA -->
 
               <button
-                *ngIf="p.estado === 'EN_CAMINO'"
+                *ngIf="estadoEntrega(p) === 'EN_CAMINO'"
                 type="button"
                 (click)="cambiarEstado(p.id, 'ENTREGADO')"
                 class="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold"
@@ -348,7 +365,7 @@
               <!-- ENTREGA FALLIDA -->
 
               <button
-                *ngIf="p.estado === 'EN_CAMINO'"
+                *ngIf="estadoEntrega(p) === 'EN_CAMINO'"
                 type="button"
                 (click)="abrirEntregaFallida(p)"
                 class="py-2.5 px-3 bg-orange-100 hover:bg-orange-200 text-orange-700 rounded-xl text-xs font-bold"
@@ -361,7 +378,7 @@
 
               <button
                 *ngIf="
-                  p.estado === 'EN_CAMINO' ||
+                  estadoEntrega(p) === 'EN_CAMINO' ||
                   p.estado === 'EN_PREPARACION'
                 "
                 type="button"

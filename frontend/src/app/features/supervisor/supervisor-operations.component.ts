@@ -11,6 +11,7 @@ import { PedidoAsignacionModalComponent } from '../../shared/components/pedido-a
 import { PedidoRepartidorModalComponent } from '../../shared/components/pedido-repartidor-modal.component';
 import { StockVehiculoModalComponent } from '../../shared/components/stock-vehiculo-modal.component';
 import { AdminVehiclesComponent } from '../admin/admin-vehicles.component';
+import { EntregaParcialResolucionComponent } from '../../shared/components/entrega-parcial-resolucion.component';
 
 import {
   EstadoPedido,
@@ -39,11 +40,17 @@ type Vista =
     PedidoAsignacionModalComponent,
     PedidoRepartidorModalComponent,
     StockVehiculoModalComponent,
-    AdminVehiclesComponent
+    AdminVehiclesComponent,
+    EntregaParcialResolucionComponent
   ],
   templateUrl: './supervisor-operations.component.html'
 })
 export class SupervisorOperationsComponent implements OnInit {
+
+  formatNumber(value: number | null | undefined, decimals = 0): string {
+    if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+    return value.toFixed(decimals);
+  }
 
   // ============================================================
   // SERVICIO

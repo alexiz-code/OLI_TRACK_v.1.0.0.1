@@ -9,9 +9,11 @@ import com.example.backend.model.EstadoPedido;
 import com.example.backend.model.Pedido;
 import com.example.backend.model.Repartidor;
 import com.example.backend.model.Rol;
+import com.example.backend.model.EntregaParcial;
 import com.example.backend.repository.ClienteRepository;
 import com.example.backend.repository.PedidoRepository;
 import com.example.backend.repository.RepartidorRepository;
+import com.example.backend.repository.EntregaParcialRepository;
 import com.example.backend.security.SecurityContextUtils;
 import com.example.backend.service.OsrmService;
 import jakarta.validation.Valid;
@@ -34,6 +36,8 @@ public class RutaController {
     private final PedidoRepository pedidoRepository;
     private final ClienteRepository clienteRepository;
     private final RepartidorRepository repartidorRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EntregaParcialRepository entregaParcialRepository;
 
     public RutaController(
             OsrmService osrmService,
@@ -94,6 +98,49 @@ public class RutaController {
                                                     "Repartidor", pedido.getRepartidorId())))
                                             .flatMap(repartidor -> calcularRutaAsignada(pedido, repartidor));
                                 })));
+    }
+
+    @GetMapping("/entregas/{entregaId}")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR', 'CLIENTE', 'REPARTIDOR')")
+    public Mono<RutaDTO> calcularRutaEntregaParcial(@PathVariable String entregaId) {
+        if (entregaParcialRepository == null) return Mono.error(new ApiException(
+                HttpStatus.NOT_FOUND, "La entrega parcial no existe."));
+        return SecurityContextUtils.usuarioActual().flatMap(usuario -> entregaParcialRepository.findById(entregaId)
+                .switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Entrega parcial", entregaId)))
+                .flatMap(entrega -> pedidoRepository.findById(entrega.getPedidoId())
+                        .switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Pedido", entrega.getPedidoId())))
+                        .flatMap(pedido -> puedeVerEntrega(usuario.getUid(), usuario.getRol(), pedido, entrega)
+                                .flatMap(puedeVer -> {
+                                    if (!puedeVer) return Mono.error(new ApiException(HttpStatus.FORBIDDEN,
+                                            "No tienes permiso para consultar la ruta de esta entrega."));
+                                    if (entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.ENTREGADA
+                                            || entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.CANCELADA
+                                            || entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.FALLIDA
+                                            || entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.RESUELTA) {
+                                        return Mono.error(new ApiException(HttpStatus.BAD_REQUEST,
+                                                "Esta entrega ya no tiene una ruta activa."));
+                                    }
+                                    return repartidorRepository.findById(entrega.getRepartidorId())
+                                            .switchIfEmpty(Mono.error(RecursoNoEncontradoException.de(
+                                                    "Repartidor", entrega.getRepartidorId())))
+                                            .flatMap(repartidor -> {
+                                                if (!com.example.backend.util.GpsElegibilidad.ubicacionReciente(
+                                                        repartidor.getUbicacionActual(), 10)) {
+                                                    return Mono.error(new ApiException(HttpStatus.NOT_FOUND,
+                                                            "La ubicación GPS del repartidor no está disponible o está desactualizada."));
+                                                }
+                                                return calcularRutaAsignada(pedido, repartidor);
+                                            });
+                                }))));
+    }
+
+    private Mono<Boolean> puedeVerEntrega(String uid, Rol rol, Pedido pedido, EntregaParcial entrega) {
+        if (rol == Rol.ADMINISTRADOR || rol == Rol.SUPERVISOR) return Mono.just(true);
+        if (rol == Rol.CLIENTE) return clienteRepository.findByUsuarioId(uid)
+                .map(cliente -> cliente.getId().equals(pedido.getClienteId())).defaultIfEmpty(false);
+        if (rol == Rol.REPARTIDOR) return repartidorRepository.findByUsuarioId(uid)
+                .map(repartidor -> repartidor.getId().equals(entrega.getRepartidorId())).defaultIfEmpty(false);
+        return Mono.just(false);
     }
 
     private Mono<Boolean> puedeVerRuta(String usuarioId, Rol rol, Pedido pedido) {

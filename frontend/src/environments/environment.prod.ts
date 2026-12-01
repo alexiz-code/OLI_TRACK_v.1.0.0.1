@@ -1,5 +1,7 @@
 export const environment = {
   production: true,
+  firebaseEmulator: false,
+  firebaseAuthEmulatorUrl: '',
 
   apiUrl: '/api',
 

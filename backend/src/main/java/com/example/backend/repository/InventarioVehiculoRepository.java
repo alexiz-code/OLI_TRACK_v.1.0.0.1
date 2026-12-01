@@ -7,18 +7,40 @@ import com.example.backend.model.MovimientoInventarioVehiculo;
 import com.example.backend.model.Kardex;
 import com.example.backend.model.TipoMovimiento;
 import com.example.backend.model.TipoMovimientoVehiculo;
+import com.example.backend.model.Pedido;
+import com.example.backend.model.ProgresoProductoPedido;
+import com.example.backend.model.Repartidor;
+import com.example.backend.model.Vehiculo;
+import com.example.backend.model.Producto;
+import com.example.backend.model.EntregaParcial;
+import com.example.backend.model.LineaEntregaParcial;
+import com.example.backend.model.HistorialEntregaParcial;
+import com.example.backend.model.ResolucionEntregaParcial;
+import com.example.backend.model.EstadoEntregaParcial;
+import com.example.backend.model.EstadoPedido;
+import com.example.backend.model.EstadoRepartidor;
+import com.example.backend.model.HistorialEstado;
 import com.example.backend.exception.AsignacionPendienteException;
 import com.example.backend.util.Colecciones;
 import com.example.backend.util.ReactiveFirebase;
+import com.example.backend.util.GpsElegibilidad;
 import com.google.cloud.firestore.DocumentReference;
 import com.google.cloud.firestore.DocumentSnapshot;
 import com.google.cloud.firestore.Firestore;
 import com.google.cloud.firestore.QuerySnapshot;
+import com.google.cloud.firestore.Transaction;
 import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.Date;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.nio.charset.StandardCharsets;
 
 @Repository
 public class InventarioVehiculoRepository extends FirestoreRepository<InventarioVehiculo> {
@@ -32,6 +54,183 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
     public Flux<InventarioVehiculo> listarPorVehiculo(String vehiculoId) {
         return findByField("vehiculoId", vehiculoId);
     }
+
+    /** Reserva todas las motos, sus existencias y entregas parciales en una sola transacción. */
+    public Mono<List<EntregaParcial>> reservarPlanMultiple(String pedidoId, String leaseToken,
+            Map<String, Integer> demanda, List<com.example.backend.service.PlanificadorRepartoMultiple.Asignacion> plan) {
+        if (plan == null || plan.size() < 2 || plan.size() > 12 || demanda == null || demanda.isEmpty()) {
+            return Mono.error(new IllegalArgumentException("El plan múltiple debe incluir de 2 a 12 motos y productos."));
+        }
+        Map<String, Integer> totalPlan = new HashMap<>();
+        plan.forEach(asignacion -> asignacion.cantidades().forEach(
+                (producto, cantidad) -> totalPlan.merge(producto, cantidad, Math::addExact)));
+        if (!totalPlan.equals(demanda) || plan.stream().map(a -> a.repartidorId()).distinct().count() != plan.size()) {
+            return Mono.error(new IllegalArgumentException("Las reservas del plan no coinciden exactamente con el pedido."));
+        }
+        String operacionId = "pedido:" + pedidoId + ":asignacion-multiple:v1";
+        DocumentReference pedidoRef = firestore.collection(Colecciones.PEDIDOS).document(pedidoId);
+        return ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot pedidoDoc = transaction.get(pedidoRef).get();
+            if (!pedidoDoc.exists()) throw new IllegalStateException("No existe el pedido para asignar.");
+            QuerySnapshot existentes = transaction.get(firestore.collection(Colecciones.ENTREGAS_PARCIALES)
+                    .whereEqualTo("pedidoId", pedidoId)).get();
+            if (!existentes.isEmpty()) {
+                if (operacionId.equals(pedidoDoc.getString("operacionAsignacionId"))) {
+                    return existentes.getDocuments().stream().map(doc -> doc.toObject(EntregaParcial.class)).toList();
+                }
+                throw new IllegalStateException("El pedido ya tiene entregas parciales registradas.");
+            }
+            String estadoPedido = pedidoDoc.getString("estado");
+            if (!EstadoPedido.PENDIENTE.name().equals(estadoPedido)
+                    && !EstadoPedido.CONFIRMADO.name().equals(estadoPedido)
+                    && !EstadoPedido.EN_PREPARACION.name().equals(estadoPedido)) {
+                throw new IllegalStateException("El pedido ya no acepta asignaciones.");
+            }
+            String repartidorPedido = pedidoDoc.getString("repartidorId");
+            if (repartidorPedido != null && !repartidorPedido.isBlank()) {
+                throw new IllegalStateException("El pedido ya tiene una asignación individual.");
+            }
+            String tokenActual = pedidoDoc.getString("asignacionToken");
+            if (tokenActual == null || !tokenActual.equals(leaseToken)) {
+                throw new IllegalStateException("La asignación perdió su lease antes de reservar.");
+            }
+
+            Date ahora = new Date();
+            List<AsignacionLeida> leidas = new ArrayList<>();
+            for (var asignacion : plan) {
+                String repartidorId = asignacion.repartidorId();
+                DocumentReference repartidorRef = firestore.collection(Colecciones.REPARTIDORES).document(repartidorId);
+                DocumentSnapshot repartidorDoc = transaction.get(repartidorRef).get();
+                Repartidor repartidor = repartidorDoc.exists() ? repartidorDoc.toObject(Repartidor.class) : null;
+                if (repartidor == null || !repartidor.isActivo() || repartidor.getUsuarioId() == null
+                        || repartidor.getEstado() != EstadoRepartidor.DISPONIBLE
+                        || !asignacion.vehiculoId().equals(repartidor.getVehiculoId())
+                        || (repartidor.getEntregaActivaId() != null && !repartidor.getEntregaActivaId().isBlank())
+                        || !GpsElegibilidad.ubicacionReciente(repartidor.getUbicacionActual(), 10)) {
+                    throw new AsignacionPendienteException("VEHICULO_OCUPADO", "Una de las motos ya no está libre o su GPS está desactualizado.");
+                }
+                DocumentReference usuarioRef = firestore.collection(Colecciones.USUARIOS).document(repartidor.getUsuarioId());
+                DocumentSnapshot usuarioDoc = transaction.get(usuarioRef).get();
+                if (!usuarioDoc.exists() || !Boolean.TRUE.equals(usuarioDoc.getBoolean("activo"))
+                        || !"REPARTIDOR".equals(usuarioDoc.getString("rol"))) {
+                    throw new AsignacionPendienteException("REPARTIDOR_INACTIVO", "Una de las cuentas de repartidor no está activa.");
+                }
+                DocumentReference vehiculoRef = firestore.collection(Colecciones.VEHICULOS).document(asignacion.vehiculoId());
+                DocumentSnapshot vehiculoDoc = transaction.get(vehiculoRef).get();
+                Vehiculo vehiculo = vehiculoDoc.exists() ? vehiculoDoc.toObject(Vehiculo.class) : null;
+                if (vehiculo == null || !vehiculo.isActivo() || !repartidorId.equals(vehiculo.getRepartidorId())
+                        || !"OK".equals(EstadoOperativoVehiculo.codigoRechazo(
+                                EstadoOperativoVehiculo.resolver(vehiculo.getEstadoOperativo(), vehiculoDoc.getString("estado"))))) {
+                    throw new AsignacionPendienteException("VEHICULO_NO_DISPONIBLE", "Un vehículo dejó de estar habilitado.");
+                }
+                QuerySnapshot pedidosActivos = transaction.get(firestore.collection(Colecciones.PEDIDOS)
+                        .whereEqualTo("repartidorId", repartidorId)).get();
+                if (pedidosActivos.getDocuments().stream().anyMatch(doc -> {
+                    String estado = doc.getString("estado");
+                    return estado != null && !EstadoPedido.ENTREGADO.name().equals(estado)
+                            && !EstadoPedido.CANCELADO.name().equals(estado);
+                })) throw new AsignacionPendienteException("VEHICULO_OCUPADO", "Una moto ya tiene un pedido activo.");
+                QuerySnapshot inventarios = transaction.get(collection().whereEqualTo("vehiculoId", asignacion.vehiculoId())).get();
+                Map<String, DocumentSnapshot> docsPorProducto = new HashMap<>();
+                for (DocumentSnapshot doc : inventarios.getDocuments()) {
+                    String productoId = doc.getString("productoId");
+                    if (productoId != null && asignacion.cantidades().containsKey(productoId)
+                            && docsPorProducto.put(productoId, doc) != null) {
+                        throw new IllegalStateException("Inventario duplicado para vehículo y producto.");
+                    }
+                }
+                Map<String, InventarioVehiculo> stocks = new LinkedHashMap<>();
+                for (var producto : asignacion.cantidades().entrySet()) {
+                    DocumentSnapshot stockDoc = docsPorProducto.get(producto.getKey());
+                    if (stockDoc == null) throw new AsignacionPendienteException("SIN_STOCK_COMBINADO",
+                            "No existe stock para productoId=" + producto.getKey());
+                    InventarioVehiculo stock = stockDoc.toObject(InventarioVehiculo.class);
+                    if (stock == null || stock.getDisponible() < producto.getValue()) {
+                        throw new AsignacionPendienteException("SIN_STOCK_COMBINADO",
+                                "El stock disponible cambió en una de las motos.");
+                    }
+                    stock.setId(stockDoc.getId());
+                    stocks.put(producto.getKey(), stock);
+                }
+                QuerySnapshot entregasActivas = transaction.get(firestore.collection(Colecciones.ENTREGAS_PARCIALES)
+                        .whereEqualTo("repartidorId", repartidorId)).get();
+                if (entregasActivas.getDocuments().stream().anyMatch(doc -> {
+                    String estado = doc.getString("estado");
+                    return estado != null && !List.of("ENTREGADA", "CANCELADA").contains(estado);
+                })) throw new AsignacionPendienteException("VEHICULO_OCUPADO", "Una moto ya tiene una entrega parcial activa.");
+                validarCapacidadCarga(transaction, asignacion.vehiculoId(), vehiculo);
+                leidas.add(new AsignacionLeida(asignacion, repartidorRef, repartidor, vehiculoRef, stocks));
+            }
+
+            List<EntregaParcial> nuevas = new ArrayList<>();
+            for (AsignacionLeida leida : leidas) {
+                var asignacion = leida.asignacion();
+                String entregaId = UUID.nameUUIDFromBytes((pedidoId + "|" + asignacion.repartidorId() + "|" + operacionId)
+                        .getBytes(StandardCharsets.UTF_8)).toString();
+                EntregaParcial entrega = new EntregaParcial();
+                entrega.setId(entregaId);
+                entrega.setPedidoId(pedidoId);
+                entrega.setRepartidorId(asignacion.repartidorId());
+                entrega.setVehiculoId(asignacion.vehiculoId());
+                entrega.setReservaId("reserva-" + entregaId);
+                entrega.setOperacionId(operacionId);
+                entrega.setEstado(EstadoEntregaParcial.ASIGNADA);
+                entrega.setAsignadoEn(ahora);
+                entrega.setProductos(asignacion.cantidades().entrySet().stream()
+                        .map(linea -> new LineaEntregaParcial(linea.getKey(), linea.getValue(), 0)).toList());
+                entrega.setHistorialEstados(new ArrayList<>(List.of(new HistorialEntregaParcial(
+                        EstadoEntregaParcial.ASIGNADA, ahora, "SISTEMA", "Reserva y asignación confirmadas."))));
+                nuevas.add(entrega);
+            }
+            int numeroEscrituras = leidas.stream().mapToInt(l -> l.stocks().size() + 3).sum() + 1;
+            if (numeroEscrituras > 450) throw new IllegalArgumentException("El plan excede el límite seguro de operaciones Firestore.");
+
+            for (int i = 0; i < leidas.size(); i++) {
+                AsignacionLeida leida = leidas.get(i);
+                EntregaParcial entrega = nuevas.get(i);
+                for (var linea : leida.asignacion().cantidades().entrySet()) {
+                    InventarioVehiculo stock = leida.stocks().get(linea.getKey());
+                    transaction.update(collection().document(stock.getId()), "reservado", stock.getReservado() + linea.getValue(),
+                            "repartidorId", leida.asignacion().repartidorId(), "actualizadoEn", ahora);
+                }
+                Map<String, Object> reserva = new HashMap<>();
+                reserva.put("reservaId", entrega.getReservaId());
+                reserva.put("entregaId", entrega.getId());
+                reserva.put("pedidoId", pedidoId);
+                reserva.put("vehiculoId", entrega.getVehiculoId());
+                reserva.put("repartidorId", entrega.getRepartidorId());
+                reserva.put("cantidades", leida.asignacion().cantidades());
+                reserva.put("estado", "RESERVADA");
+                reserva.put("operacionId", operacionId);
+                reserva.put("creadoEn", ahora);
+                transaction.set(firestore.collection(Colecciones.RESERVAS_STOCK).document(entrega.getReservaId()), reserva);
+                transaction.set(firestore.collection(Colecciones.ENTREGAS_PARCIALES).document(entrega.getId()), entrega);
+                transaction.update(leida.repartidorRef(), "entregaActivaId", entrega.getId());
+            }
+            Pedido pedido = pedidoDoc.toObject(Pedido.class);
+            List<HistorialEstado> historial = pedido == null || pedido.getHistorialEstados() == null
+                    ? new ArrayList<>() : new ArrayList<>(pedido.getHistorialEstados());
+            String nuevoEstado = estadoPedido;
+            if (EstadoPedido.PENDIENTE.name().equals(estadoPedido)) {
+                nuevoEstado = EstadoPedido.CONFIRMADO.name();
+                historial.add(new HistorialEstado(EstadoPedido.CONFIRMADO, ahora, "SISTEMA", "Confirmado al reservar las entregas parciales."));
+            }
+            historial.add(new HistorialEstado(EstadoPedido.valueOf(nuevoEstado), ahora, "SISTEMA",
+                    "Plan múltiple reservado en " + nuevas.size() + " vehículos."));
+            List<ProgresoProductoPedido> progreso = demanda.entrySet().stream()
+                    .map(item -> new ProgresoProductoPedido(item.getKey(), item.getValue(), item.getValue(), 0, item.getValue())).toList();
+            transaction.update(pedidoRef, "modalidadReparto", "MULTIPLE", "progresoProductos", progreso,
+                    "operacionAsignacionId", operacionId, "estado", nuevoEstado, "historialEstados", historial,
+                    "estadoAsignacion", "ASIGNADO", "codigoMotivoAsignacion", null,
+                    "detalleMotivoAsignacion", null, "proximoIntentoAsignacion", null);
+            return nuevas;
+        }));
+    }
+
+    private record AsignacionLeida(
+            com.example.backend.service.PlanificadorRepartoMultiple.Asignacion asignacion,
+            DocumentReference repartidorRef, Repartidor repartidor,
+            DocumentReference vehiculoRef, Map<String, InventarioVehiculo> stocks) { }
 
     public Mono<Void> reservarParaPedido(
             String pedidoId,
@@ -54,6 +253,11 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             }
             java.util.List<java.util.Map.Entry<String, Integer>> entradas =
                     new java.util.ArrayList<>(cantidades.entrySet());
+            DocumentSnapshot vehiculoSnapshot = transaction.get(firestore.collection(Colecciones.VEHICULOS)
+                    .document(vehiculoId)).get();
+            if (vehiculoSnapshot.exists()) {
+                validarCapacidadCarga(transaction, vehiculoId, vehiculoSnapshot.toObject(Vehiculo.class));
+            }
             java.util.Map<String, InventarioVehiculo> stocks = new java.util.LinkedHashMap<>();
             for (java.util.Map.Entry<String, Integer> entrada : entradas) {
                 if (entrada.getValue() == null || entrada.getValue() <= 0) {
@@ -205,6 +409,544 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
         })).then();
     }
 
+    /** Consume exactamente una reserva parcial y actualiza progreso comercial en la misma transacción. */
+    public Mono<EntregaParcial> confirmarEntregaParcial(String pedidoId, String entregaId, String uid) {
+        DocumentReference entregaRef = firestore.collection(Colecciones.ENTREGAS_PARCIALES).document(entregaId);
+        DocumentReference pedidoRef = firestore.collection(Colecciones.PEDIDOS).document(pedidoId);
+        return ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot entregaDoc = transaction.get(entregaRef).get();
+            DocumentSnapshot pedidoDoc = transaction.get(pedidoRef).get();
+            if (!entregaDoc.exists() || !pedidoDoc.exists() || !pedidoId.equals(entregaDoc.getString("pedidoId"))) {
+                throw new IllegalStateException("La entrega parcial no pertenece al pedido indicado.");
+            }
+            EntregaParcial entrega = entregaDoc.toObject(EntregaParcial.class);
+            if (entrega == null) throw new IllegalStateException("No se pudo leer la entrega parcial.");
+            DocumentReference driverRef = firestore.collection(Colecciones.REPARTIDORES).document(entrega.getRepartidorId());
+            DocumentSnapshot driverDoc = transaction.get(driverRef).get();
+            if (!driverDoc.exists() || !uid.equals(driverDoc.getString("usuarioId"))) {
+                throw new SecurityException("El repartidor no está autorizado para confirmar esta entrega.");
+            }
+            if (entrega.getEstado() == EstadoEntregaParcial.ENTREGADA) return entrega;
+            if (entrega.getEstado() != EstadoEntregaParcial.EN_CAMINO) {
+                throw new IllegalStateException("Solo se puede confirmar una entrega parcial que está en camino.");
+            }
+            DocumentReference vehicleRef = firestore.collection(Colecciones.VEHICULOS).document(entrega.getVehiculoId());
+            DocumentSnapshot vehicleDoc = transaction.get(vehicleRef).get();
+            DocumentReference reservaRef = firestore.collection(Colecciones.RESERVAS_STOCK).document(entrega.getReservaId());
+            DocumentSnapshot reservaDoc = transaction.get(reservaRef).get();
+            if (!reservaDoc.exists() || !"RESERVADA".equals(reservaDoc.getString("estado"))
+                    || !entregaId.equals(reservaDoc.getString("entregaId"))) {
+                throw new IllegalStateException("La reserva parcial no está activa o ya se consumió.");
+            }
+            if (entrega.getProductos() == null || entrega.getProductos().isEmpty()) {
+                throw new IllegalStateException("La entrega no contiene productos reservados.");
+            }
+            QuerySnapshot inventarios = transaction.get(collection().whereEqualTo("vehiculoId", entrega.getVehiculoId())).get();
+            Map<String, DocumentSnapshot> stockDocs = new HashMap<>();
+            for (DocumentSnapshot stockDoc : inventarios.getDocuments()) {
+                String productoId = stockDoc.getString("productoId");
+                if (productoId != null && entrega.getProductos().stream().anyMatch(linea -> productoId.equals(linea.getProductoId()))
+                        && stockDocs.put(productoId, stockDoc) != null) {
+                    throw new IllegalStateException("Inventario duplicado al confirmar la entrega.");
+                }
+            }
+            Map<String, InventarioVehiculo> stocks = new LinkedHashMap<>();
+            for (LineaEntregaParcial linea : entrega.getProductos()) {
+                DocumentSnapshot stockDoc = stockDocs.get(linea.getProductoId());
+                if (stockDoc == null || linea.getCantidadAsignada() <= 0) {
+                    throw new IllegalStateException("No existe el stock reservado para un producto de la entrega.");
+                }
+                InventarioVehiculo stock = stockDoc.toObject(InventarioVehiculo.class);
+                if (stock == null || stock.getReservado() < linea.getCantidadAsignada()) {
+                    throw new IllegalStateException("La reserva de inventario no coincide con la cantidad asignada.");
+                }
+                stock.setId(stockDoc.getId());
+                stocks.put(linea.getProductoId(), stock);
+            }
+            Pedido pedido = pedidoDoc.toObject(Pedido.class);
+            if (pedido == null || pedido.getProgresoProductos() == null || pedido.getProgresoProductos().isEmpty()) {
+                throw new IllegalStateException("El pedido no tiene progreso de productos para confirmar de forma segura.");
+            }
+            Date ahora = new Date();
+            Map<String, ProgresoProductoPedido> progreso = new LinkedHashMap<>();
+            pedido.getProgresoProductos().forEach(item -> progreso.put(item.getProductoId(), item));
+            for (LineaEntregaParcial linea : entrega.getProductos()) {
+                ProgresoProductoPedido item = progreso.get(linea.getProductoId());
+                if (item == null || item.getCantidadEntregada() + linea.getCantidadAsignada() > item.getCantidadSolicitada()) {
+                    throw new IllegalStateException("La confirmación superaría la cantidad comercial solicitada.");
+                }
+                item.setCantidadEntregada(item.getCantidadEntregada() + linea.getCantidadAsignada());
+                item.setCantidadPendiente(item.getCantidadSolicitada() - item.getCantidadEntregada());
+                linea.setCantidadEntregada(linea.getCantidadAsignada());
+            }
+            for (LineaEntregaParcial linea : entrega.getProductos()) {
+                InventarioVehiculo stock = stocks.get(linea.getProductoId());
+                int anterior = stock.getStockFisico();
+                stock.setReservado(stock.getReservado() - linea.getCantidadAsignada());
+                stock.setEntregado(stock.getEntregado() + linea.getCantidadAsignada());
+                stock.setActualizadoEn(ahora);
+                transaction.update(collection().document(stock.getId()), "reservado", stock.getReservado(),
+                        "entregado", stock.getEntregado(), "actualizadoEn", ahora);
+                Kardex kardex = new Kardex();
+                kardex.setId("entrega_parcial_" + entregaId + "_" + linea.getProductoId());
+                kardex.setProductoId(linea.getProductoId());
+                kardex.setTipoMovimiento(TipoMovimiento.SALIDA);
+                kardex.setCantidad(linea.getCantidadAsignada());
+                kardex.setStockAnterior(anterior);
+                kardex.setStockNuevo(anterior - linea.getCantidadAsignada());
+                kardex.setMotivo("ENTREGA PARCIAL " + entregaId + " · PEDIDO " + pedidoId);
+                transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
+                MovimientoInventarioVehiculo movimiento = crearMovimiento(entregaId + "_entrega_" + linea.getProductoId(),
+                        entrega.getVehiculoId(), entrega.getRepartidorId(), linea.getProductoId(),
+                        linea.getCantidadAsignada(), "Entrega parcial confirmada " + entregaId, uid,
+                        TipoMovimientoVehiculo.ENTREGA_PEDIDO);
+                movimiento.setId(UUID.nameUUIDFromBytes((entregaId + "|" + linea.getProductoId())
+                        .getBytes(StandardCharsets.UTF_8)).toString());
+                transaction.set(firestore.collection(Colecciones.MOVIMIENTOS_INVENTARIO_VEHICULOS)
+                        .document(movimiento.getId()), movimiento);
+            }
+            entrega.setEstado(EstadoEntregaParcial.ENTREGADA);
+            entrega.setEntregadoEn(ahora);
+            List<HistorialEntregaParcial> historialEntrega = entrega.getHistorialEstados() == null
+                    ? new ArrayList<>() : new ArrayList<>(entrega.getHistorialEstados());
+            historialEntrega.add(new HistorialEntregaParcial(EstadoEntregaParcial.ENTREGADA, ahora, uid,
+                    "Cantidad asignada entregada y consumo de reserva confirmado."));
+            entrega.setHistorialEstados(historialEntrega);
+            transaction.set(entregaRef, entrega);
+            transaction.update(reservaRef, "estado", "ENTREGADA", "actualizadoEn", ahora);
+
+            boolean completo = progreso.values().stream().allMatch(item -> item.getCantidadPendiente() == 0);
+            EstadoPedido estadoActual = pedido.getEstado();
+            EstadoPedido estadoNuevo = completo ? EstadoPedido.ENTREGADO : EstadoPedido.EN_CAMINO;
+            List<HistorialEstado> historialPedido = pedido.getHistorialEstados() == null
+                    ? new ArrayList<>() : new ArrayList<>(pedido.getHistorialEstados());
+            if (estadoNuevo != estadoActual) historialPedido.add(new HistorialEstado(estadoNuevo, ahora, uid,
+                    completo ? "Todas las cantidades asignadas fueron confirmadas." : "Una entrega parcial fue confirmada."));
+            Map<String, Object> cambiosPedido = new HashMap<>();
+            cambiosPedido.put("progresoProductos", new ArrayList<>(progreso.values()));
+            cambiosPedido.put("historialEstados", historialPedido);
+            if (estadoNuevo != estadoActual) cambiosPedido.put("estado", estadoNuevo.name());
+            if (completo) cambiosPedido.put("entregadoEn", ahora);
+            transaction.update(pedidoRef, cambiosPedido);
+
+            if (entrega.getId().equals(driverDoc.getString("entregaActivaId"))) {
+                transaction.update(driverRef, "entregaActivaId", null, "estado", EstadoRepartidor.DISPONIBLE.name());
+            }
+            if (vehicleDoc.exists() && "EN_REPARTO".equals(EstadoOperativoVehiculo.normalizar(
+                    EstadoOperativoVehiculo.resolver(vehicleDoc.getString("estadoOperativo"), vehicleDoc.getString("estado"))))) {
+                transaction.update(vehicleRef, "estadoOperativo", "DISPONIBLE", "actualizadoEn", ahora);
+            }
+            return entrega;
+        }));
+    }
+
+    /** Cancela de forma atómica las partes aún no iniciadas; nunca libera stock de una entrega fallida. */
+    public Mono<Void> cancelarPlanMultiple(Pedido pedidoCancelado) {
+        String pedidoId = pedidoCancelado.getId();
+        DocumentReference pedidoRef = firestore.collection(Colecciones.PEDIDOS).document(pedidoId);
+        return ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot pedidoDoc = transaction.get(pedidoRef).get();
+            if (!pedidoDoc.exists()) throw new IllegalStateException("No existe el pedido que se desea cancelar.");
+            if (EstadoPedido.CANCELADO.name().equals(pedidoDoc.getString("estado"))) return null;
+            QuerySnapshot entregasDoc = transaction.get(firestore.collection(Colecciones.ENTREGAS_PARCIALES)
+                    .whereEqualTo("pedidoId", pedidoId)).get();
+            List<CancelacionParcial> cancelaciones = new ArrayList<>();
+            for (DocumentSnapshot doc : entregasDoc.getDocuments()) {
+                EntregaParcial entrega = doc.toObject(EntregaParcial.class);
+                if (entrega == null || entrega.getEstado() == EstadoEntregaParcial.CANCELADA
+                        || entrega.getEstado() == EstadoEntregaParcial.RESUELTA) continue;
+                if (entrega.getEstado() == EstadoEntregaParcial.ENTREGADA
+                        || entrega.getEstado() == EstadoEntregaParcial.EN_CAMINO) {
+                    throw new IllegalStateException("Hay entregas en ruta o completadas; resuélvelas antes de cancelar el pedido.");
+                }
+                if (entrega.getEstado() == EstadoEntregaParcial.FALLIDA
+                        || entrega.getEstado() == EstadoEntregaParcial.PENDIENTE_RESOLUCION) continue;
+                if (entrega.getEstado() != EstadoEntregaParcial.ASIGNADA
+                        && entrega.getEstado() != EstadoEntregaParcial.PREPARADA) {
+                    throw new IllegalStateException("Una entrega requiere resolución manual antes de cancelar.");
+                }
+                DocumentReference reservaRef = firestore.collection(Colecciones.RESERVAS_STOCK).document(entrega.getReservaId());
+                DocumentSnapshot reservaDoc = transaction.get(reservaRef).get();
+                if (!reservaDoc.exists() || !"RESERVADA".equals(reservaDoc.getString("estado"))) {
+                    throw new IllegalStateException("No se puede cancelar una entrega sin su reserva activa.");
+                }
+                QuerySnapshot inventarios = transaction.get(collection().whereEqualTo("vehiculoId", entrega.getVehiculoId())).get();
+                Map<String, DocumentSnapshot> stockDocs = new HashMap<>();
+                for (DocumentSnapshot stockDoc : inventarios.getDocuments()) {
+                    String productoId = stockDoc.getString("productoId");
+                    if (productoId != null && entrega.getProductos().stream().anyMatch(linea -> productoId.equals(linea.getProductoId()))) {
+                        stockDocs.put(productoId, stockDoc);
+                    }
+                }
+                Map<String, InventarioVehiculo> stocks = new LinkedHashMap<>();
+                for (LineaEntregaParcial linea : entrega.getProductos()) {
+                    DocumentSnapshot stockDoc = stockDocs.get(linea.getProductoId());
+                    InventarioVehiculo stock = stockDoc == null ? null : stockDoc.toObject(InventarioVehiculo.class);
+                    if (stock == null || stock.getReservado() < linea.getCantidadAsignada()) {
+                        throw new IllegalStateException("La reserva no coincide con el inventario al cancelar.");
+                    }
+                    stock.setId(stockDoc.getId());
+                    stocks.put(linea.getProductoId(), stock);
+                }
+                DocumentReference driverRef = firestore.collection(Colecciones.REPARTIDORES).document(entrega.getRepartidorId());
+                DocumentSnapshot driverDoc = transaction.get(driverRef).get();
+                DocumentReference vehicleRef = firestore.collection(Colecciones.VEHICULOS).document(entrega.getVehiculoId());
+                DocumentSnapshot vehicleDoc = transaction.get(vehicleRef).get();
+                cancelaciones.add(new CancelacionParcial(entrega, doc.getReference(), reservaRef,
+                        stocks, driverRef, driverDoc, vehicleRef, vehicleDoc));
+            }
+            Date ahora = new Date();
+            if (cancelaciones.stream().mapToInt(item -> item.stocks().size() + 4).sum() + 1 > 450) {
+                throw new IllegalArgumentException("El plan es demasiado grande para cancelar en una transacción segura.");
+            }
+            for (CancelacionParcial item : cancelaciones) {
+                for (LineaEntregaParcial linea : item.entrega().getProductos()) {
+                    InventarioVehiculo stock = item.stocks().get(linea.getProductoId());
+                    transaction.update(collection().document(stock.getId()), "reservado",
+                            stock.getReservado() - linea.getCantidadAsignada(), "actualizadoEn", ahora);
+                }
+                transaction.update(item.reservaRef(), "estado", "LIBERADA", "actualizadoEn", ahora);
+                EntregaParcial entrega = item.entrega();
+                entrega.setEstado(EstadoEntregaParcial.CANCELADA);
+                List<HistorialEntregaParcial> historia = entrega.getHistorialEstados() == null
+                        ? new ArrayList<>() : new ArrayList<>(entrega.getHistorialEstados());
+                historia.add(new HistorialEntregaParcial(EstadoEntregaParcial.CANCELADA, ahora,
+                        "SISTEMA", "Pedido cancelado antes del inicio de esta entrega."));
+                entrega.setHistorialEstados(historia);
+                transaction.set(item.entregaRef(), entrega);
+                if (item.driverDoc().exists() && entrega.getId().equals(item.driverDoc().getString("entregaActivaId"))) {
+                    transaction.update(item.driverRef(), "entregaActivaId", null,
+                            "estado", EstadoRepartidor.DISPONIBLE.name());
+                }
+                if (item.vehicleDoc().exists() && "EN_REPARTO".equals(EstadoOperativoVehiculo.normalizar(
+                        EstadoOperativoVehiculo.resolver(item.vehicleDoc().getString("estadoOperativo"), item.vehicleDoc().getString("estado"))))) {
+                    transaction.update(item.vehicleRef(), "estadoOperativo", "DISPONIBLE", "actualizadoEn", ahora);
+                }
+            }
+            transaction.update(pedidoRef, "estado", EstadoPedido.CANCELADO.name(),
+                    "historialEstados", pedidoCancelado.getHistorialEstados());
+            return null;
+        })).then();
+    }
+
+    public Mono<EntregaParcial> resolverEntregaFallida(String pedidoId, String entregaId, String uid,
+            com.example.backend.dto.PedidoDTO.ResolverEntregaRequest request) {
+        if (request.getIdempotencyKey() == null || !request.getIdempotencyKey().matches("[A-Za-z0-9_-]{12,80}"))
+            return Mono.error(new IllegalArgumentException("La clave idempotente debe tener entre 12 y 80 caracteres."));
+        if (request.getMotivo() == null || request.getMotivo().isBlank() || request.getMotivo().length() > 500
+                || request.getAccion() == null) return Mono.error(new IllegalArgumentException("Acción y motivo son obligatorios."));
+        var accion = request.getAccion();
+        if (!Boolean.TRUE.equals(request.getConfirmacionFisica()))
+            return Mono.error(new IllegalArgumentException("Confirma físicamente la operación antes de registrarla."));
+        if (accion == com.example.backend.model.AccionResolucionEntrega.REASIGNAR_OTRA_MOTO
+                && (request.getNuevoRepartidorId() == null || request.getNuevoRepartidorId().isBlank()))
+            return Mono.error(new IllegalArgumentException("Selecciona un repartidor destino."));
+        String rid = request.getIdempotencyKey();
+        DocumentReference eRef = firestore.collection(Colecciones.ENTREGAS_PARCIALES).document(entregaId);
+        DocumentReference pRef = firestore.collection(Colecciones.PEDIDOS).document(pedidoId);
+        DocumentReference auditRef = firestore.collection(Colecciones.RESOLUCIONES_ENTREGAS).document(rid);
+        return ReactiveFirebase.defer(() -> firestore.runTransaction(tx -> {
+            DocumentSnapshot eDoc = tx.get(eRef).get(), pDoc = tx.get(pRef).get(), auditDoc = tx.get(auditRef).get();
+            if (!eDoc.exists() || !pDoc.exists() || !pedidoId.equals(eDoc.getString("pedidoId"))) throw new IllegalStateException("Entrega y pedido no coinciden.");
+            EntregaParcial failed = eDoc.toObject(EntregaParcial.class);
+            Pedido order = pDoc.toObject(Pedido.class);
+            if (failed == null || order == null) throw new IllegalStateException("Pedido o entrega ilegibles.");
+            if (auditDoc.exists()) {
+                if (!entregaId.equals(auditDoc.getString("entregaId")) || !accion.name().equals(auditDoc.getString("accion")))
+                    throw new IllegalStateException("La clave idempotente ya se usó en otra operación.");
+                String resultId = auditDoc.getString("resultadoEntregaId");
+                if (resultId == null || resultId.equals(entregaId)) return failed;
+                DocumentSnapshot resultDoc = tx.get(firestore.collection(Colecciones.ENTREGAS_PARCIALES).document(resultId)).get();
+                return resultDoc.exists() ? resultDoc.toObject(EntregaParcial.class) : failed;
+            }
+            if (failed.getEstado() != EstadoEntregaParcial.FALLIDA && failed.getEstado() != EstadoEntregaParcial.PENDIENTE_RESOLUCION)
+                throw new IllegalStateException("Solo se resuelven entregas fallidas pendientes.");
+            boolean yaReasignada = failed.getResoluciones() != null && failed.getResoluciones().stream()
+                    .anyMatch(r -> r.getAccion() == com.example.backend.model.AccionResolucionEntrega.REASIGNAR_OTRA_MOTO);
+            if (yaReasignada && (accion == com.example.backend.model.AccionResolucionEntrega.REASIGNAR_OTRA_MOTO
+                    || accion == com.example.backend.model.AccionResolucionEntrega.REINTENTAR_MISMA_MOTO))
+                throw new IllegalStateException("Esta entrega ya fue reasignada; resuelve primero físicamente el inventario de origen.");
+            boolean pedidoTerminal = order.getEstado() == EstadoPedido.CANCELADO
+                    || order.getEstado() == EstadoPedido.ENTREGADO;
+            if (pedidoTerminal && (accion == com.example.backend.model.AccionResolucionEntrega.REASIGNAR_OTRA_MOTO
+                    || accion == com.example.backend.model.AccionResolucionEntrega.REINTENTAR_MISMA_MOTO))
+                throw new IllegalStateException("No se puede reintentar ni reasignar una entrega de un pedido terminado.");
+
+            Map<String,Integer> qty = cantidadesPendientes(failed);
+            if (qty.isEmpty() || !qty.equals(cantidadesReserva(tx, failed.getReservaId())))
+                throw new IllegalStateException("La reserva protegida no coincide con las cantidades pendientes.");
+            DocumentReference srcDriverRef = firestore.collection(Colecciones.REPARTIDORES).document(failed.getRepartidorId());
+            DocumentReference srcVehicleRef = firestore.collection(Colecciones.VEHICULOS).document(failed.getVehiculoId());
+            DocumentReference reserveRef = firestore.collection(Colecciones.RESERVAS_STOCK).document(failed.getReservaId());
+            DocumentSnapshot srcDriver = tx.get(srcDriverRef).get(), srcVehicle = tx.get(srcVehicleRef).get(), reserve = tx.get(reserveRef).get();
+            if (!reserve.exists()) throw new IllegalStateException("La reserva no está activa para esta entrega.");
+            String reserveState = reserve.getString("estado");
+            boolean sameDelivery = entregaId.equals(reserve.getString("entregaId"));
+            boolean activeReservation = "RESERVADA".equals(reserveState) && sameDelivery;
+            boolean heldForDisposition = "PENDIENTE_DISPOSICION".equals(reserveState) && sameDelivery;
+            if (!(activeReservation || heldForDisposition))
+                throw new IllegalStateException("La reserva no está activa para esta entrega.");
+            Map<String, InventarioVehiculo> sourceStocks = leerStocks(tx, failed.getVehiculoId(), qty);
+            for (var item : qty.entrySet()) {
+                InventarioVehiculo stock = sourceStocks.get(item.getKey());
+                if (stock.getReservado() < item.getValue() || stock.getStockFisico() < item.getValue())
+                    throw new IllegalStateException("Inventario reservado insuficiente para " + item.getKey());
+            }
+            QuerySnapshot siblings = tx.get(firestore.collection(Colecciones.ENTREGAS_PARCIALES).whereEqualTo("pedidoId", pedidoId)).get();
+            boolean otherActive = siblings.getDocuments().stream().filter(d -> !entregaId.equals(d.getId()))
+                    .map(d -> d.getString("estado")).anyMatch(s -> s != null && List.of("ASIGNADA","PREPARADA","EN_CAMINO").contains(s));
+
+            String targetDriverId = failed.getRepartidorId(), targetVehicleId = failed.getVehiculoId();
+            DocumentReference targetDriverRef = srcDriverRef, targetVehicleRef = srcVehicleRef;
+            DocumentSnapshot targetDriver = srcDriver, targetVehicle = srcVehicle;
+            Map<String, InventarioVehiculo> targetStocks = Map.of();
+            boolean reassign = accion == com.example.backend.model.AccionResolucionEntrega.REASIGNAR_OTRA_MOTO;
+            boolean retry = accion == com.example.backend.model.AccionResolucionEntrega.REINTENTAR_MISMA_MOTO;
+            boolean transferFisica = reassign && Boolean.TRUE.equals(request.getTransferenciaFisica());
+            if (retry || reassign) {
+                if (reassign) {
+                    targetDriverId = request.getNuevoRepartidorId();
+                    targetDriverRef = firestore.collection(Colecciones.REPARTIDORES).document(targetDriverId);
+                    targetDriver = tx.get(targetDriverRef).get();
+                    targetVehicleId = targetDriver.getString("vehiculoId");
+                    if (targetVehicleId == null || targetVehicleId.isBlank() || targetVehicleId.equals(failed.getVehiculoId()))
+                        throw new IllegalStateException("La moto destino debe ser distinta y estar asignada al repartidor.");
+                    targetVehicleRef = firestore.collection(Colecciones.VEHICULOS).document(targetVehicleId);
+                    targetVehicle = tx.get(targetVehicleRef).get();
+                }
+                String targetUid = targetDriver.getString("usuarioId");
+                DocumentSnapshot targetUser = targetUid == null ? null
+                        : tx.get(firestore.collection(Colecciones.USUARIOS).document(targetUid)).get();
+                if (targetUser == null || !targetUser.exists() || !Boolean.TRUE.equals(targetUser.getBoolean("activo"))
+                        || !"REPARTIDOR".equals(targetUser.getString("rol")))
+                    throw new IllegalStateException("La cuenta del repartidor destino debe estar activa y tener rol REPARTIDOR.");
+                validarDestinoResolucion(targetDriver, targetVehicle, targetDriverId);
+                if (retry) validarCapacidadCarga(tx, targetVehicleId, targetVehicle.toObject(Vehiculo.class));
+                QuerySnapshot busyOrders = tx.get(firestore.collection(Colecciones.PEDIDOS).whereEqualTo("repartidorId", targetDriverId)).get();
+                if (busyOrders.getDocuments().stream().anyMatch(d -> !List.of("ENTREGADO","CANCELADO").contains(d.getString("estado"))))
+                    throw new IllegalStateException("El repartidor destino ya tiene un pedido activo.");
+                QuerySnapshot busyDeliveries = tx.get(firestore.collection(Colecciones.ENTREGAS_PARCIALES).whereEqualTo("repartidorId", targetDriverId)).get();
+                if (busyDeliveries.getDocuments().stream().anyMatch(d -> !entregaId.equals(d.getId()) && List.of("ASIGNADA","PREPARADA","EN_CAMINO").contains(d.getString("estado"))))
+                    throw new IllegalStateException("La moto destino ya tiene una entrega activa.");
+                if (reassign) {
+                    targetStocks = leerStocksDestino(tx, targetVehicleId, targetDriverId, qty);
+                    if (transferFisica) {
+                        if (!Boolean.TRUE.equals(request.getConfirmacionFisica()))
+                            throw new IllegalStateException("Confirma el traslado físico antes de actualizar el stock de ambas motos.");
+                        validarCapacidadCargaConTransferencia(tx, targetVehicleId, targetVehicle.toObject(Vehiculo.class), qty);
+                    } else {
+                        validarCapacidadCarga(tx, targetVehicleId, targetVehicle.toObject(Vehiculo.class));
+                        for (var item : qty.entrySet()) {
+                            InventarioVehiculo stockDestino = targetStocks.get(item.getKey());
+                            if (stockDestino.getDisponible() < item.getValue())
+                                throw new IllegalStateException("La moto destino no tiene stock propio disponible suficiente para " + item.getKey());
+                        }
+                    }
+                }
+            }
+            Map<String,DocumentSnapshot> plantStocks = accion == com.example.backend.model.AccionResolucionEntrega.DEVOLVER_A_PLANTA
+                    ? leerStocksPlanta(tx, qty.keySet()) : Map.of();
+            Date now = new Date();
+            String newId = retry || reassign ? UUID.nameUUIDFromBytes((entregaId + "|" + rid).getBytes(StandardCharsets.UTF_8)).toString() : null;
+            String newReservationId = reassign ? "reserva-" + newId : failed.getReservaId();
+            List<ResolucionEntregaParcial> resolutions = failed.getResoluciones() == null ? new ArrayList<>() : new ArrayList<>(failed.getResoluciones());
+            resolutions.add(new ResolucionEntregaParcial(rid, accion, uid, now, request.getMotivo().trim(), Map.copyOf(qty),
+                    failed.getVehiculoId(), targetVehicleId, Boolean.TRUE.equals(request.getConfirmacionFisica()), transferFisica, newId));
+            failed.setResoluciones(resolutions);
+            // La asignación nueva usa unidades que ya estaban físicamente en la moto destino.
+            // La reserva original y sus unidades quedan protegidas hasta registrar devolución o pérdida.
+            failed.setEstado(reassign && !transferFisica ? EstadoEntregaParcial.PENDIENTE_RESOLUCION : EstadoEntregaParcial.RESUELTA);
+            List<HistorialEntregaParcial> history = failed.getHistorialEstados() == null ? new ArrayList<>() : new ArrayList<>(failed.getHistorialEstados());
+            history.add(new HistorialEntregaParcial(reassign && !transferFisica ? EstadoEntregaParcial.PENDIENTE_RESOLUCION : EstadoEntregaParcial.RESUELTA,
+                    now, uid, accion.name() + " · " + request.getMotivo().trim()));
+            failed.setHistorialEstados(history);
+            EntregaParcial result = failed;
+            if (newId != null) {
+                EntregaParcial next = nextResult(failed, newId, targetDriverId, targetVehicleId, qty, now, uid, rid, accion);
+                next.setReservaId(newReservationId);
+                result = next;
+                tx.set(firestore.collection(Colecciones.ENTREGAS_PARCIALES).document(newId), next);
+                if (reassign) {
+                    if (transferFisica) {
+                        transferirReservado(tx, rid, failed, targetVehicleId, targetDriverId, qty,
+                                sourceStocks, targetStocks, now, uid, request.getMotivo());
+                    } else {
+                        for (var item : qty.entrySet()) {
+                            InventarioVehiculo stockDestino = targetStocks.get(item.getKey());
+                            stockDestino.setReservado(Math.addExact(stockDestino.getReservado(), item.getValue()));
+                            stockDestino.setActualizadoEn(now);
+                            tx.set(collection().document(stockDestino.getId()), stockDestino);
+                        }
+                    }
+                    tx.update(reserveRef, "reasignadaAEntregaId", newId, "reasignadaAReservaId", newReservationId,
+                            "estado", transferFisica ? "TRANSFERIDA" : "PENDIENTE_DISPOSICION", "actualizadoEn", now,
+                            "motivoReasignacion", request.getMotivo().trim());
+                    Map<String,Object> nextReservation = new HashMap<>();
+                    nextReservation.put("reservaId", newReservationId);
+                    nextReservation.put("entregaId", newId);
+                    nextReservation.put("pedidoId", pedidoId);
+                    nextReservation.put("vehiculoId", targetVehicleId);
+                    nextReservation.put("repartidorId", targetDriverId);
+                    nextReservation.put("cantidades", qty);
+                    nextReservation.put("estado", "RESERVADA");
+                    nextReservation.put("operacionId", rid);
+                    nextReservation.put("reservaAnteriorId", failed.getReservaId());
+                    nextReservation.put("creadoEn", now);
+                    tx.create(firestore.collection(Colecciones.RESERVAS_STOCK).document(newReservationId), nextReservation);
+                } else {
+                    tx.update(reserveRef, "entregaId", newId, "vehiculoId", targetVehicleId, "repartidorId", targetDriverId,
+                            "estado", "RESERVADA", "actualizadoEn", now);
+                }
+                tx.update(targetDriverRef, "entregaActivaId", newId);
+                order.setEstado(otherActive ? EstadoPedido.EN_CAMINO : EstadoPedido.EN_PREPARACION);
+            } else {
+                boolean loss = accion == com.example.backend.model.AccionResolucionEntrega.REGISTRAR_PERDIDA_O_DANO;
+                cerrarReservaFallida(tx, rid, failed, qty, sourceStocks, plantStocks, reserveRef, now, uid, request.getMotivo(), loss);
+                if (!pedidoTerminal) {
+                    if (order.getProgresoProductos() != null) for (ProgresoProductoPedido item : order.getProgresoProductos())
+                        item.setCantidadAsignada(Math.max(item.getCantidadEntregada(), item.getCantidadAsignada() - qty.getOrDefault(item.getProductoId(), 0)));
+                    order.setEstado(otherActive ? EstadoPedido.EN_CAMINO : EstadoPedido.ENTREGA_FALLIDA);
+                }
+            }
+            List<HistorialEstado> orderHistory = order.getHistorialEstados() == null ? new ArrayList<>() : new ArrayList<>(order.getHistorialEstados());
+            orderHistory.add(new HistorialEstado(order.getEstado(), now, uid, "Resolución administrativa " + accion.name() + " de entrega " + entregaId));
+            Map<String,Object> orderFields = new HashMap<>();
+            orderFields.put("estado", order.getEstado().name()); orderFields.put("historialEstados", orderHistory);
+            if (order.getProgresoProductos() != null) orderFields.put("progresoProductos", order.getProgresoProductos());
+            tx.update(pRef, orderFields);
+            tx.set(eRef, failed);
+            Map<String,Object> audit = new HashMap<>();
+            audit.put("id", rid); audit.put("pedidoId", pedidoId); audit.put("entregaId", entregaId);
+            audit.put("resultadoEntregaId", newId == null ? entregaId : newId); audit.put("accion", accion.name());
+            audit.put("responsableId", uid); audit.put("fecha", now); audit.put("motivo", request.getMotivo().trim());
+            audit.put("cantidades", qty); audit.put("vehiculoAnteriorId", failed.getVehiculoId());
+            audit.put("vehiculoNuevoId", targetVehicleId); audit.put("confirmacionFisica", Boolean.TRUE.equals(request.getConfirmacionFisica()));
+            if (reassign) audit.put("inventarioDestino", transferFisica ? "TRASLADO_FISICO_CONFIRMADO" : "STOCK_PROPIO_RESERVADO");
+            tx.create(auditRef, audit);
+            return result;
+        }));
+    }
+
+    private Map<String,Integer> cantidadesReserva(Transaction tx, String reservaId) throws Exception {
+        DocumentSnapshot doc = tx.get(firestore.collection(Colecciones.RESERVAS_STOCK).document(reservaId)).get();
+        if (!doc.exists() || !(doc.get("cantidades") instanceof Map<?,?> raw)) return Map.of();
+        Map<String,Integer> result = new LinkedHashMap<>();
+        raw.forEach((k,v) -> { if (k instanceof String id && v instanceof Number n) result.put(id,n.intValue()); });
+        return result;
+    }
+
+    private Map<String,Integer> cantidadesPendientes(EntregaParcial entrega) {
+        Map<String,Integer> result = new LinkedHashMap<>();
+        for (LineaEntregaParcial line : entrega.getProductos()) {
+            int pending = line.getCantidadAsignada() - line.getCantidadEntregada();
+            if (pending > 0) result.put(line.getProductoId(), pending);
+            if (pending < 0) throw new IllegalStateException("La cantidad entregada supera la asignada.");
+        }
+        return result;
+    }
+
+    private Map<String,InventarioVehiculo> leerStocks(Transaction tx, String vehicleId, Map<String,Integer> qty) throws Exception {
+        Map<String,InventarioVehiculo> stocks = new LinkedHashMap<>();
+        for (String productId : qty.keySet()) {
+            DocumentSnapshot doc = buscarStock(tx, vehicleId, productId);
+            InventarioVehiculo stock = doc.exists() ? doc.toObject(InventarioVehiculo.class) : null;
+            if (stock == null) throw new IllegalStateException("No existe stock para " + productId);
+            stock.setId(doc.getId()); stocks.put(productId, stock);
+        }
+        return stocks;
+    }
+
+    private Map<String,InventarioVehiculo> leerStocksDestino(Transaction tx, String vehicleId, String driverId, Map<String,Integer> qty) throws Exception {
+        Map<String,InventarioVehiculo> stocks = new LinkedHashMap<>();
+        for (String productId : qty.keySet()) {
+            DocumentSnapshot doc = buscarStock(tx, vehicleId, productId);
+            InventarioVehiculo stock = doc.exists() ? doc.toObject(InventarioVehiculo.class) : new InventarioVehiculo();
+            stock.setId(doc.exists() ? doc.getId() : vehicleId + "_" + productId);
+            stock.setVehiculoId(vehicleId); stock.setRepartidorId(driverId); stock.setProductoId(productId);
+            stocks.put(productId, stock);
+        }
+        return stocks;
+    }
+
+    private Map<String,DocumentSnapshot> leerStocksPlanta(Transaction tx, java.util.Set<String> products) throws Exception {
+        Map<String,DocumentSnapshot> stocks = new LinkedHashMap<>();
+        for (String productId : products) {
+            QuerySnapshot found = tx.get(firestore.collection(Colecciones.INVENTARIOS).whereEqualTo("productoId", productId)).get();
+            if (found.size() != 1) throw new IllegalStateException("Inventario de planta inexistente o duplicado para " + productId);
+            stocks.put(productId, found.getDocuments().get(0));
+        }
+        return stocks;
+    }
+
+    private void validarDestinoResolucion(DocumentSnapshot driver, DocumentSnapshot vehicle, String driverId) {
+        Repartidor repartidor = driver.exists() ? driver.toObject(Repartidor.class) : null;
+        if (repartidor == null || !repartidor.isActivo() || repartidor.getEstado() != EstadoRepartidor.DISPONIBLE
+                || !com.example.backend.util.GpsElegibilidad.ubicacionReciente(repartidor.getUbicacionActual(), 10)
+                || (repartidor.getEntregaActivaId() != null && !repartidor.getEntregaActivaId().isBlank()))
+            throw new IllegalStateException("Repartidor inactivo, ocupado o sin GPS reciente.");
+        Vehiculo moto = vehicle.exists() ? vehicle.toObject(Vehiculo.class) : null;
+        if (moto == null || !moto.isActivo() || !driverId.equals(moto.getRepartidorId())
+                || !"OK".equals(EstadoOperativoVehiculo.codigoRechazo(
+                        EstadoOperativoVehiculo.resolver(moto.getEstadoOperativo(), vehicle.getString("estado")))))
+            throw new IllegalStateException("La moto no está activa y disponible para asignación.");
+    }
+
+    private EntregaParcial nextResult(EntregaParcial old, String id, String driverId, String vehicleId,
+            Map<String,Integer> qty, Date now, String uid, String resolutionId,
+            com.example.backend.model.AccionResolucionEntrega action) {
+        EntregaParcial next = new EntregaParcial(); next.setId(id); next.setPedidoId(old.getPedidoId());
+        next.setRepartidorId(driverId); next.setVehiculoId(vehicleId); next.setReservaId(old.getReservaId());
+        next.setOperacionId("resolucion:" + resolutionId); next.setEstado(EstadoEntregaParcial.ASIGNADA); next.setAsignadoEn(now);
+        next.setProductos(qty.entrySet().stream().map(e -> new LineaEntregaParcial(e.getKey(),e.getValue(),0)).toList());
+        next.setHistorialEstados(new ArrayList<>(List.of(new HistorialEntregaParcial(EstadoEntregaParcial.ASIGNADA,now,uid,"Reintento " + action.name()))));
+        return next;
+    }
+
+    private void transferirReservado(Transaction tx, String operationId, EntregaParcial old, String targetVehicleId,
+            String targetDriverId, Map<String,Integer> qty, Map<String,InventarioVehiculo> source,
+            Map<String,InventarioVehiculo> target, Date now, String uid, String reason) {
+        for (String productId : qty.keySet()) {
+            int amount=qty.get(productId); InventarioVehiculo src=source.get(productId), dst=target.get(productId);
+            src.setReservado(src.getReservado()-amount); src.setCargado(src.getCargado()-amount); src.setActualizadoEn(now);
+            dst.setCargado(dst.getCargado()+amount); dst.setReservado(dst.getReservado()+amount); dst.setActualizadoEn(now);
+            tx.set(collection().document(src.getId()),src); tx.set(collection().document(dst.getId()),dst);
+            for (TipoMovimientoVehiculo type : List.of(TipoMovimientoVehiculo.TRANSFERENCIA_SALIDA,TipoMovimientoVehiculo.TRANSFERENCIA_ENTRADA)) {
+                String side=type==TipoMovimientoVehiculo.TRANSFERENCIA_SALIDA?"salida":"entrada";
+                MovimientoInventarioVehiculo move=crearMovimiento(operationId, type==TipoMovimientoVehiculo.TRANSFERENCIA_SALIDA?old.getVehiculoId():targetVehicleId,
+                        type==TipoMovimientoVehiculo.TRANSFERENCIA_SALIDA?old.getRepartidorId():targetDriverId,productId,amount,reason,uid,type);
+                move.setId(UUID.nameUUIDFromBytes((operationId+"|"+side+"|"+productId).getBytes(StandardCharsets.UTF_8)).toString());
+                move.setVehiculoOrigenId(old.getVehiculoId());move.setVehiculoDestinoId(targetVehicleId);
+                tx.set(firestore.collection(Colecciones.MOVIMIENTOS_INVENTARIO_VEHICULOS).document(move.getId()),move);
+            }
+        }
+    }
+
+    private void cerrarReservaFallida(Transaction tx, String operationId, EntregaParcial old, Map<String,Integer> qty,
+            Map<String,InventarioVehiculo> source, Map<String,DocumentSnapshot> plant, DocumentReference reserveRef,
+            Date now, String uid, String reason, boolean loss) {
+        for(String productId:qty.keySet()) {
+            int amount=qty.get(productId);InventarioVehiculo stock=source.get(productId);
+            int physicalBefore=stock.getStockFisico();stock.setReservado(stock.getReservado()-amount);stock.setCargado(stock.getCargado()-amount);stock.setActualizadoEn(now);
+            tx.set(collection().document(stock.getId()),stock);
+            if(!loss){DocumentSnapshot pDoc=plant.get(productId);Inventario p=pDoc.toObject(Inventario.class);int before=p.getStockActual();int after=Math.addExact(before,amount);
+                tx.update(pDoc.getReference(),"stockActual",after,"actualizadoEn",now);
+                tx.set(firestore.collection(Colecciones.KARDEX).document("resolucion_"+operationId+"_"+productId),
+                        new Kardex("resolucion_"+operationId+"_"+productId,productId,TipoMovimiento.ENTRADA,amount,before,after,"Devolución física confirmada por "+uid+": "+reason,now));
+            } else tx.set(firestore.collection(Colecciones.KARDEX).document("resolucion_"+operationId+"_"+productId),
+                    new Kardex("resolucion_"+operationId+"_"+productId,productId,TipoMovimiento.SALIDA,amount,physicalBefore,physicalBefore-amount,"Pérdida/daño confirmado por "+uid+": "+reason,now));
+            MovimientoInventarioVehiculo move=crearMovimiento(operationId,old.getVehiculoId(),old.getRepartidorId(),productId,amount,reason,uid,
+                    loss?TipoMovimientoVehiculo.AJUSTE:TipoMovimientoVehiculo.DEVOLUCION);
+            move.setId(UUID.nameUUIDFromBytes((operationId+"|"+productId).getBytes(StandardCharsets.UTF_8)).toString());
+            move.setVehiculoOrigenId(old.getVehiculoId());tx.set(firestore.collection(Colecciones.MOVIMIENTOS_INVENTARIO_VEHICULOS).document(move.getId()),move);
+        }
+        tx.update(reserveRef,"estado",loss?"PERDIDA":"DEVUELTA","actualizadoEn",now);
+    }
+
+    private record CancelacionParcial(EntregaParcial entrega, DocumentReference entregaRef,
+            DocumentReference reservaRef, Map<String, InventarioVehiculo> stocks,
+            DocumentReference driverRef, DocumentSnapshot driverDoc,
+            DocumentReference vehicleRef, DocumentSnapshot vehicleDoc) { }
+
     public Mono<Void> reasignarReservaPedido(String pedidoId, String repartidorAnteriorId,
                                               String nuevoRepartidorId, long nuevoOrden) {
         DocumentReference operacionRef = firestore.collection(Colecciones.RESERVAS_STOCK).document(pedidoId);
@@ -341,6 +1083,7 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 movimientos.add(new MovimientoCarga(planta.getReference(), stockRef, inventarioPlanta,
                         stock, productoId, cantidad, anteriorPlanta));
             }
+            validarCapacidadCargaConTransferencia(transaction, vehiculoId, vehiculo.toObject(Vehiculo.class), cantidades);
             for (MovimientoCarga movimiento : movimientos) {
                 int nuevoPlanta = movimiento.inventarioPlanta().getStockActual() - movimiento.cantidad();
                 transaction.update(movimiento.plantaRef(), "stockActual", nuevoPlanta, "actualizadoEn", new Date());
@@ -463,4 +1206,65 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             InventarioVehiculo stock, String productoId, int cantidad, int anterior) { }
     private record MovimientoDevolucion(DocumentReference stockRef, DocumentReference plantaRef, InventarioVehiculo stock,
             Inventario stockPlanta, String productoId, int cantidad, int anterior) { }
+
+    /** Checks all physical stock still carried by a vehicle; unknown weights are never treated as zero. */
+    private void validarCapacidadCarga(Transaction transaction, String vehiculoId, Vehiculo vehiculo) throws Exception {
+        if (vehiculo == null) throw new AsignacionPendienteException("VEHICULO_NO_DISPONIBLE", "No se pudo leer el vehículo.");
+        Double capacidad = vehiculo.getCapacidadMaximaKg();
+        if (capacidad == null) return; // Legacy vehicle: capacity remains unconfigured until the admin sets it.
+        if (!Double.isFinite(capacidad) || capacidad <= 0) {
+            throw new AsignacionPendienteException("CAPACIDAD_VEHICULO_INVALIDA", "Configure una capacidad máxima válida en kg.");
+        }
+        QuerySnapshot carga = transaction.get(collection().whereEqualTo("vehiculoId", vehiculoId)).get();
+        double pesoTotalKg = 0d;
+        for (DocumentSnapshot stockDoc : carga.getDocuments()) {
+            InventarioVehiculo stock = stockDoc.toObject(InventarioVehiculo.class);
+            if (stock == null) throw new AsignacionPendienteException("CARGA_VEHICULO_INCONSISTENTE", "No se pudo validar el inventario físico de la moto.");
+            int fisico = stock.getStockFisico();
+            if (fisico < 0) throw new AsignacionPendienteException("CARGA_VEHICULO_INCONSISTENTE", "El inventario físico tiene cantidades inconsistentes.");
+            if (fisico == 0) continue;
+            if (stock.getProductoId() == null || stock.getProductoId().isBlank()) {
+                throw new AsignacionPendienteException("PESO_PRODUCTO_DESCONOCIDO", "Hay carga a bordo sin producto identificable; no se puede validar el peso.");
+            }
+            DocumentSnapshot productoDoc = transaction.get(firestore.collection(Colecciones.PRODUCTOS)
+                    .document(stock.getProductoId())).get();
+            Producto producto = productoDoc.exists() ? productoDoc.toObject(Producto.class) : null;
+            java.math.BigDecimal peso = producto == null ? null : producto.getPesoUnitarioKg();
+            if (peso == null || peso.signum() <= 0) {
+                throw new AsignacionPendienteException("PESO_PRODUCTO_DESCONOCIDO",
+                        "Configure el peso unitario real en kg del producto " + stock.getProductoId() + " antes de asignar carga a esta moto.");
+            }
+            pesoTotalKg += peso.doubleValue() * fisico;
+            if (!Double.isFinite(pesoTotalKg)) throw new AsignacionPendienteException("CARGA_VEHICULO_INCONSISTENTE", "No se pudo calcular el peso total de la carga.");
+        }
+        if (pesoTotalKg > capacidad + 1e-6) {
+            throw new AsignacionPendienteException("CAPACIDAD_VEHICULO_EXCEDIDA",
+                    String.format(java.util.Locale.ROOT, "La carga física total es %.3f kg y supera la capacidad de %.3f kg.", pesoTotalKg, capacidad));
+        }
+    }
+
+    private void validarCapacidadCargaConTransferencia(Transaction transaction, String vehiculoId, Vehiculo vehiculo,
+            Map<String,Integer> transferencias) throws Exception {
+        if (vehiculo == null || vehiculo.getCapacidadMaximaKg() == null) return;
+        if (!Double.isFinite(vehiculo.getCapacidadMaximaKg()) || vehiculo.getCapacidadMaximaKg() <= 0)
+            throw new IllegalStateException("Configure una capacidad válida en kg para la moto destino.");
+        QuerySnapshot stockDocs = transaction.get(collection().whereEqualTo("vehiculoId",vehiculoId)).get();
+        Map<String,Integer> cantidades = new LinkedHashMap<>();
+        for(DocumentSnapshot doc:stockDocs.getDocuments()){
+            InventarioVehiculo stock=doc.toObject(InventarioVehiculo.class);
+            if(stock!=null&&stock.getProductoId()!=null) cantidades.put(stock.getProductoId(),stock.getStockFisico());
+        }
+        transferencias.forEach((id,n)->cantidades.merge(id,n,Integer::sum));
+        double total=0;
+        for(var entry:cantidades.entrySet()){
+            if(entry.getValue()<=0)continue;
+            DocumentSnapshot productDoc=transaction.get(firestore.collection(Colecciones.PRODUCTOS).document(entry.getKey())).get();
+            Producto product=productDoc.exists()?productDoc.toObject(Producto.class):null;
+            if(product==null||product.getPesoUnitarioKg()==null||product.getPesoUnitarioKg().signum()<=0)
+                throw new IllegalStateException("Configure el peso real en kg del producto "+entry.getKey()+" antes de transferirlo.");
+            total+=product.getPesoUnitarioKg().doubleValue()*entry.getValue();
+        }
+        if(total>vehiculo.getCapacidadMaximaKg()+1e-6)
+            throw new IllegalStateException("La carga transferida supera la capacidad de la moto destino.");
+    }
 }

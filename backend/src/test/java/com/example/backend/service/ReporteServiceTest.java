@@ -5,6 +5,7 @@ import com.example.backend.model.ConfiguracionEmpresa;
 import com.example.backend.model.EstadoPedido;
 import com.example.backend.model.HistorialEstado;
 import com.example.backend.model.Pedido;
+import com.example.backend.model.ModalidadReparto;
 import com.example.backend.model.VentaLibre;
 import com.example.backend.repository.DetallePedidoRepository;
 import com.example.backend.repository.IncidenciaRepository;
@@ -108,6 +109,30 @@ class ReporteServiceTest {
                     assertEquals(30.0, repartidor.getTiempoPromedioMinutos());
                 })
                 .verifyComplete();
+    }
+
+    @Test
+    void pedidoConVariasEntregasParcialesCuentaUnaSolaVentaYUnSoloIngreso() {
+        Pedido multiple = pedido("pedido-multiple", "09:00:00Z", "10:00:00Z", "09:55:00Z", "09:20:00Z");
+        multiple.setModalidadReparto(ModalidadReparto.MULTIPLE);
+        multiple.setTotal(new BigDecimal("80.00"));
+        when(pedidoRepository.findAll()).thenReturn(Flux.just(multiple));
+        when(ventaLibreRepository.findAll()).thenReturn(Flux.empty());
+        when(configuracionService.obtener()).thenReturn(Mono.just(configuracion(30)));
+
+        StepVerifier.create(reporteService.generarDashboard())
+                .assertNext(reporte -> {
+                    assertEquals(1, reporte.getPedidosTotales());
+                    assertEquals(1, reporte.getPedidosEntregados());
+                    assertEquals(new BigDecimal("80.00"), reporte.getIngresosTotales());
+                }).verifyComplete();
+        StepVerifier.create(reporteService.ventasPorDia())
+                .assertNext(filas -> {
+                    assertEquals(1, filas.size());
+                    assertEquals(1, filas.get(0).getPedidos());
+                    assertEquals(1, filas.get(0).getEntregados());
+                    assertEquals(new BigDecimal("80.00"), filas.get(0).getIngresos());
+                }).verifyComplete();
     }
 
     private Pedido pedido(

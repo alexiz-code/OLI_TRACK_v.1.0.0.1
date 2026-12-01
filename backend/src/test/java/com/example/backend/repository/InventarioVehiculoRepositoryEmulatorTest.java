@@ -97,6 +97,60 @@ class InventarioVehiculoRepositoryEmulatorTest {
         assertEquals(7, leerStock(inventoryId).getReservado());
     }
 
+    @Test
+    void capacidadKgIncluyeCargaFisicaExistenteYBloqueaExceso() throws Exception {
+        String vehicle = "veh-cap-" + suffix, product = "prod-cap-" + suffix;
+        String inventory = "inv-cap-" + suffix, order = "order-cap-" + suffix;
+        firestore.collection(Colecciones.VEHICULOS).document(vehicle).set(Map.of(
+                "activo", true, "capacidadMaximaKg", 10.0)).get();
+        firestore.collection(Colecciones.PRODUCTOS).document(product).set(Map.of(
+                "nombre", "Producto prueba", "pesoUnitarioKg", 2.0)).get();
+        crearStock(inventory, vehicle, product, 6);
+
+        org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () ->
+                repository.reservarParaPedido(order, vehicle, "driver-" + suffix, Map.of(product, 1)).block());
+
+        assertEquals(0, leerStock(inventory).getReservado());
+        assertFalse(firestore.collection(Colecciones.RESERVAS_STOCK).document(order).get().get().exists());
+    }
+
+    @Test
+    void capacidadConfiguradaBloqueaProductoSinPesoEnLugarDeAsumirCero() throws Exception {
+        String vehicle = "veh-unknown-weight-" + suffix, product = "prod-no-weight-" + suffix;
+        String inventory = "inv-unknown-weight-" + suffix, order = "order-unknown-weight-" + suffix;
+        firestore.collection(Colecciones.VEHICULOS).document(vehicle).set(Map.of(
+                "activo", true, "capacidadMaximaKg", 25.0)).get();
+        firestore.collection(Colecciones.PRODUCTOS).document(product).set(Map.of("nombre", "Legado sin peso")).get();
+        crearStock(inventory, vehicle, product, 2);
+
+        RuntimeException error = org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () ->
+                repository.reservarParaPedido(order, vehicle, "driver-" + suffix, Map.of(product, 1)).block());
+
+        org.junit.jupiter.api.Assertions.assertTrue(error.getMessage().contains("peso"), error.getMessage());
+        assertEquals(0, leerStock(inventory).getReservado());
+    }
+
+    @Test
+    void cargaDesdePlantaNoPuedeSuperarCapacidadConfigurada() throws Exception {
+        String vehicle = "veh-load-cap-" + suffix, product = "prod-load-cap-" + suffix;
+        String inventory = "inv-load-cap-" + suffix;
+        firestore.collection(Colecciones.VEHICULOS).document(vehicle).set(Map.of(
+                "activo", true, "capacidadMaximaKg", 10.0)).get();
+        firestore.collection(Colecciones.PRODUCTOS).document(product).set(Map.of(
+                "nombre", "Producto con peso verificado", "pesoUnitarioKg", 2.0)).get();
+        crearStock(inventory, vehicle, product, 4);
+        firestore.collection(Colecciones.INVENTARIOS).document("plant-load-cap-" + suffix).set(Map.of(
+                "productoId", product, "stockActual", 10, "stockMinimo", 0, "stockMaximo", 100)).get();
+
+        org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> repository.cargarDesdePlanta(
+                "load-operation-" + suffix, vehicle, "driver-" + suffix, Map.of(product, 2),
+                "Prueba de exceso", "admin-" + suffix).block());
+
+        assertEquals(4, leerStock(inventory).getStockFisico());
+        assertEquals(10, firestore.collection(Colecciones.INVENTARIOS).document("plant-load-cap-" + suffix)
+                .get().get().getLong("stockActual"));
+    }
+
     private CompletableFuture<Boolean> intentarReservar(String order, String vehicle, String product) {
         return CompletableFuture.supplyAsync(() -> {
             try {

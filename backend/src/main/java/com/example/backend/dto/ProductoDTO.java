@@ -5,6 +5,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.DecimalMax;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -45,6 +46,10 @@ public class ProductoDTO {
         @NotBlank(message = "La unidad de medida es obligatoria")
         private String unidadMedida;
 
+        @DecimalMin(value = "0.000001", message = "El peso unitario debe ser mayor que cero")
+        @DecimalMax(value = "10000.0", message = "El peso unitario excede el máximo permitido")
+        private BigDecimal pesoUnitarioKg;
+
         private String imagenUrl;
 
         /** Stock inicial opcional para crear producto e inventario en una sola operación. */
@@ -80,6 +85,10 @@ public class ProductoDTO {
         @NotBlank(message = "La unidad de medida es obligatoria")
         private String unidadMedida;
 
+        @DecimalMin(value = "0.000001", message = "El peso unitario debe ser mayor que cero")
+        @DecimalMax(value = "10000.0", message = "El peso unitario excede el máximo permitido")
+        private BigDecimal pesoUnitarioKg;
+
         private String imagenUrl;
     }
 
@@ -111,5 +120,8 @@ public class ProductoDTO {
          * 0 si todavía no existe inventario.
          */
         private Integer stockDisponible;
+
+        /** Peso por unidad en kg; null significa que administración aún no lo configuró. */
+        private BigDecimal pesoUnitarioKg;
     }
 }

@@ -18,6 +18,7 @@ public class Incidencia implements EntidadFirestore {
     private String id;
 
     private String pedidoId;
+    private String entregaParcialId;
     private String repartidorId;
     private String vehiculoId;
     private String gravedad;

@@ -25,6 +25,7 @@ import { PedidoAsignacionModalComponent } from '../../shared/components/pedido-a
 import { PedidoRepartidorModalComponent } from '../../shared/components/pedido-repartidor-modal.component';
 import { StockVehiculoModalComponent } from '../../shared/components/stock-vehiculo-modal.component';
 import { AdminVehiclesComponent } from './admin-vehicles.component';
+import { EntregaParcialResolucionComponent } from '../../shared/components/entrega-parcial-resolucion.component';
 import {  OlitrackService, ProductoRequest} from '../../core/services/olitrack.service';
 import {  Cliente, MovimientoRequest, Pedido, Producto, Repartidor, Rol, Usuario} from '../../core/models/olitrack.models';
 
@@ -43,6 +44,7 @@ interface ProductoForm {
   categoria: string;
   precioUnitario: number;
   unidadMedida: string;
+  pesoUnitarioKg: number | null;
   imagenUrl: string;
   stockInicial: number;
 }
@@ -78,6 +80,7 @@ const PRODUCTO_VACIO = (): ProductoForm => ({
   categoria: '',
   precioUnitario: 0,
   unidadMedida: '',
+  pesoUnitarioKg: null,
   imagenUrl: '',
   stockInicial: 0
 });
@@ -125,6 +128,7 @@ const CAMPO =
     PedidoRepartidorModalComponent,
     StockVehiculoModalComponent,
     AdminVehiclesComponent,
+    EntregaParcialResolucionComponent,
     IncidenciasChartsComponent,
     PedidoEvidenciaComponent
   ],
@@ -1167,6 +1171,8 @@ export class AdminDashboardComponent {
       unidadMedida:
         producto.unidadMedida,
 
+      pesoUnitarioKg: producto.pesoUnitarioKg ?? null,
+
       imagenUrl:
         producto.imagenUrl ?? '',
 
@@ -1340,6 +1346,8 @@ export class AdminDashboardComponent {
 
       unidadMedida:
         f.unidadMedida.trim(),
+
+      pesoUnitarioKg: f.pesoUnitarioKg && f.pesoUnitarioKg > 0 ? Number(f.pesoUnitarioKg) : undefined,
 
       imagenUrl:
         (!this.eliminarImagenSeleccionada

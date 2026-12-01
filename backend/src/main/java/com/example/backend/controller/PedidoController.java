@@ -162,6 +162,16 @@ public class PedidoController {
     /**
      * Obtiene un pedido aplicando las verificaciones de acceso del servicio.
      */
+    @PatchMapping("/{pedidoId}/entregas-parciales/{entregaId}/resolver")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR')")
+    public Mono<PedidoDTO.Response> resolverEntregaParcial(
+            @PathVariable String pedidoId,
+            @PathVariable String entregaId,
+            @Valid @RequestBody PedidoDTO.ResolverEntregaRequest request) {
+        return SecurityContextUtils.usuarioActual()
+                .flatMap(actual -> pedidoService.resolverEntregaParcialFallida(pedidoId, entregaId, actual.getUid(), request));
+    }
+
     @GetMapping("/{id}")
     @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR', 'CLIENTE', 'REPARTIDOR')")
     public Mono<PedidoDTO.Response> obtenerPorId(
@@ -320,6 +330,39 @@ public class PedidoController {
                                 id,
                                 actual.getUid(),
                                 request));
+    }
+
+    @PatchMapping("/{pedidoId}/entregas/{entregaId}/en-camino")
+    @PreAuthorize("hasRole('REPARTIDOR')")
+    public Mono<PedidoDTO.Response> iniciarEntregaParcial(
+            @PathVariable String pedidoId, @PathVariable String entregaId) {
+        return SecurityContextUtils.usuarioActual().flatMap(actual ->
+                pedidoService.iniciarEntregaParcial(pedidoId, entregaId, actual.getUid()));
+    }
+
+    @PatchMapping("/{pedidoId}/entregas/{entregaId}/llegada")
+    @PreAuthorize("hasRole('REPARTIDOR')")
+    public Mono<PedidoDTO.Response> registrarLlegadaParcial(
+            @PathVariable String pedidoId, @PathVariable String entregaId) {
+        return SecurityContextUtils.usuarioActual().flatMap(actual ->
+                pedidoService.registrarLlegadaParcial(pedidoId, entregaId, actual.getUid()));
+    }
+
+    @PatchMapping("/{pedidoId}/entregas/{entregaId}/confirmar")
+    @PreAuthorize("hasRole('REPARTIDOR')")
+    public Mono<PedidoDTO.Response> confirmarEntregaParcial(
+            @PathVariable String pedidoId, @PathVariable String entregaId) {
+        return SecurityContextUtils.usuarioActual().flatMap(actual ->
+                pedidoService.confirmarEntregaParcial(pedidoId, entregaId, actual.getUid()));
+    }
+
+    @PatchMapping("/{pedidoId}/entregas/{entregaId}/fallida")
+    @PreAuthorize("hasRole('REPARTIDOR')")
+    public Mono<PedidoDTO.Response> entregaParcialFallida(
+            @PathVariable String pedidoId, @PathVariable String entregaId,
+            @Valid @RequestBody PedidoDTO.EntregaFallidaRequest request) {
+        return SecurityContextUtils.usuarioActual().flatMap(actual ->
+                pedidoService.registrarEntregaParcialFallida(pedidoId, entregaId, actual.getUid(), request));
     }
 
     // ============================================================

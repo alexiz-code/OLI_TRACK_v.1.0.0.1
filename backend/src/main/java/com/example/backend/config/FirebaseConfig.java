@@ -13,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 
 import java.io.IOException;
 import java.util.List;
@@ -33,11 +34,26 @@ public class FirebaseConfig {
     }
 
     @Bean
+    @Profile("!emulator")
     public GoogleCredentials googleCredentials() throws IOException {
         log.info(
                 "Firebase credentials are resolved through Application Default Credentials."
         );
         return GoogleCredentials.getApplicationDefault();
+    }
+
+    @Bean
+    @Profile("emulator")
+    public GoogleCredentials emulatorCredentials(FirebaseProperties properties) {
+        String firestoreHost = System.getenv("FIRESTORE_EMULATOR_HOST");
+        String authHost = System.getenv("FIREBASE_AUTH_EMULATOR_HOST");
+        if (!"demo-olitrack-integration".equals(properties.getProjectId())
+                || !"127.0.0.1:8080".equals(firestoreHost)
+                || !"127.0.0.1:9099".equals(authHost)) {
+            throw new IllegalStateException("El perfil emulator requiere el proyecto demo-olitrack-integration y ambos emuladores locales en 127.0.0.1.");
+        }
+        log.warn("Perfil Firebase emulator activo: solo se permiten Authentication y Firestore locales; no se usarán ADC.");
+        return GoogleCredentials.create(new com.google.auth.oauth2.AccessToken("emulator-only", new java.util.Date(Long.MAX_VALUE)));
     }
 
     @Bean

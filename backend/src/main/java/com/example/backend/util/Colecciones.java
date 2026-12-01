@@ -28,6 +28,8 @@ public final class Colecciones {
     public static final String INVENTARIO_VEHICULOS = "inventarioVehiculos";
     public static final String MOVIMIENTOS_INVENTARIO_VEHICULOS = "movimientosInventarioVehiculos";
     public static final String RESERVAS_STOCK = "reservasStock";
+    public static final String ENTREGAS_PARCIALES = "entregasParciales";
+    public static final String RESOLUCIONES_ENTREGAS = "resolucionesEntregas";
     public static final String OPERACIONES_VEHICULO = "operacionesInventarioVehiculo";
     public static final String VENTAS_LIBRES = "ventasLibres";
     public static final String SECUENCIAS_PEDIDOS = "secuenciasPedidos";

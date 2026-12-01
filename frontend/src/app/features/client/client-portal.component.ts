@@ -96,9 +96,10 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
   }
 
   private async actualizarSeguimiento(): Promise<void> {
-    const activos = this.service.pedidos().filter(p => !!p.repartidorId &&
+    const activos = this.service.pedidos().filter(p =>
       ['CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado));
-    const ids = [...new Set(activos.map(p => p.repartidorId!))];
+    const ids = [...new Set(activos.filter(p => p.modalidadReparto !== 'MULTIPLE' && !!p.repartidorId)
+      .map(p => p.repartidorId!))];
     const ubicaciones = await Promise.all(ids.map(async id => {
       try {
         const seguimiento = await this.service.obtenerSeguimientoRepartidor(id);
@@ -108,7 +109,22 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
         return null;
       }
     }));
-    this.repartidoresEnSeguimiento.set(ubicaciones.filter((r): r is NonNullable<typeof r> => !!r));
+    const parciales = activos.flatMap(pedido => (pedido.entregasParciales ?? [])
+      .filter(entrega => !['ENTREGADA', 'CANCELADA', 'FALLIDA'].includes(entrega.estado))
+      .filter(entrega => !!entrega.ubicacionRepartidor)
+      .map(entrega => ({
+        id: entrega.repartidorId,
+        usuarioId: '',
+        nombreUsuario: this.service.nombreRepartidorVisible(entrega.repartidorId),
+        estado: entrega.estado,
+        activo: true,
+        creadoEn: '',
+        ubicacionActual: entrega.ubicacionRepartidor
+      })));
+    this.repartidoresEnSeguimiento.set([
+      ...ubicaciones.filter((r): r is NonNullable<typeof r> => !!r),
+      ...parciales
+    ].filter((repartidor, index, todos) => todos.findIndex(item => item.id === repartidor.id) === index));
   }
 
   private async cargarPerfilCliente(): Promise<void> {

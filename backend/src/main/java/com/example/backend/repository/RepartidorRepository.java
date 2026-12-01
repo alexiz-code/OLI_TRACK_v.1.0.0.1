@@ -44,6 +44,7 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             Repartidor repartidor = snapshot.toObject(Repartidor.class);
             if (repartidor == null || !repartidor.isActivo()
                     || repartidor.getEstado() != EstadoRepartidor.DISPONIBLE
+                    || (repartidor.getEntregaActivaId() != null && !repartidor.getEntregaActivaId().isBlank())
                     || repartidor.getVehiculoId() == null || repartidor.getVehiculoId().isBlank()
                     || repartidor.getUsuarioId() == null || repartidor.getUsuarioId().isBlank()
                     || !GpsElegibilidad.ubicacionReciente(repartidor.getUbicacionActual(), gpsMaxAgeMinutes)) {
@@ -97,6 +98,7 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             boolean estadoAsignable = repartidor != null
                     && repartidor.getEstado() == EstadoRepartidor.DISPONIBLE;
             if (repartidor == null || !repartidor.isActivo() || !estadoAsignable
+                    || (repartidor.getEntregaActivaId() != null && !repartidor.getEntregaActivaId().isBlank())
                     || repartidor.getVehiculoId() == null || repartidor.getVehiculoId().isBlank()
                     || repartidor.getUsuarioId() == null || repartidor.getUsuarioId().isBlank()) {
                 throw new IllegalStateException("Repartidor no elegible para recibir pedidos.");

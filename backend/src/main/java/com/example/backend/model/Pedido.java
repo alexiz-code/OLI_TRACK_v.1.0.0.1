@@ -33,6 +33,10 @@ public class Pedido implements EntidadFirestore {
     /** Referencia al documento en "repartidores"; null hasta que se asigna uno. */
     private String repartidorId;
 
+    /** Modalidad aditiva: los pedidos históricos sin este campo se interpretan como INDIVIDUAL. */
+    private ModalidadReparto modalidadReparto = ModalidadReparto.INDIVIDUAL;
+    private List<ProgresoProductoPedido> progresoProductos = new ArrayList<>();
+
     private EstadoPedido estado = EstadoPedido.PENDIENTE;
     private BigDecimal total;
     private String direccionEntrega;
@@ -86,6 +90,8 @@ public class Pedido implements EntidadFirestore {
     private String estadoAsignacion;
     private String codigoMotivoAsignacion;
     private String detalleMotivoAsignacion;
+    private String motivoAsignacion;
+    private String operacionAsignacionId;
     private Integer intentosAsignacion;
     private Date ultimoIntentoAsignacion;
     private Date proximoIntentoAsignacion;

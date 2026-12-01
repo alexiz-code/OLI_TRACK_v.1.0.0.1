@@ -36,6 +36,12 @@ export class RutasService {
     );
   }
 
+  calcularEntregaParcial(entregaId: string): Promise<RutaResponse> {
+    return firstValueFrom(this.http.get<RutaResponse>(
+      `${this.base}/rutas/entregas/${encodeURIComponent(entregaId)}`
+    ));
+  }
+
   compararRepartidores(destino: Ubicacion): Promise<ComparacionRepartidoresResponse> {
     return firstValueFrom(
       this.http.post<ComparacionRepartidoresResponse>(

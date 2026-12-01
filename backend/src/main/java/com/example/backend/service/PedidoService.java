@@ -25,6 +25,7 @@ import com.example.backend.model.Repartidor;
 import com.example.backend.model.Rol;
 import com.example.backend.model.TipoIncidencia;
 import com.example.backend.model.Ubicacion;
+import com.example.backend.model.EntregaParcial;
 import com.example.backend.util.GpsElegibilidad;
 import com.example.backend.repository.ClienteRepository;
 import com.example.backend.repository.DetallePedidoRepository;
@@ -33,6 +34,7 @@ import com.example.backend.repository.ProductoRepository;
 import com.example.backend.repository.RepartidorRepository;
 import com.example.backend.repository.VehiculoRepository;
 import com.example.backend.repository.InventarioVehiculoRepository;
+import com.example.backend.repository.EntregaParcialRepository;
 import com.example.backend.security.SecurityContextUtils;
 import com.example.backend.security.UsuarioAutenticado;
 import com.google.cloud.storage.Blob;
@@ -95,6 +97,8 @@ public class PedidoService {
     private final IncidenciaService incidenciaService;
     private final VehiculoRepository vehiculoRepository;
     private final InventarioVehiculoRepository inventarioVehiculoRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EntregaParcialRepository entregaParcialRepository;
 
     private final Storage storage;
     private final String storageBucketName;
@@ -464,18 +468,51 @@ public class PedidoService {
     }
 
     public Flux<PedidoDTO.Response> listarPorRepartidor(String repartidorId) {
-        return pedidoRepository.findByRepartidorId(repartidorId)
+        Flux<Pedido> individuales = pedidoRepository.findByRepartidorId(repartidorId)
                 .filter(pedido -> pedido.getEstado() != EstadoPedido.ENTREGADO
-                        && pedido.getEstado() != EstadoPedido.CANCELADO)
-                .collectList()
-                .flatMapMany(pedidos -> Flux.fromIterable(pedidos.stream()
-                        .sorted(Comparator.comparing(Pedido::getOrdenEntrega,
-                                Comparator.nullsLast(Comparator.naturalOrder()))
-                                .thenComparing(Pedido::getCreadoEn,
-                                        Comparator.nullsLast(Comparator.naturalOrder()))
-                                .thenComparing(Pedido::getId, Comparator.nullsLast(Comparator.naturalOrder())))
-                        .toList()))
+                        && pedido.getEstado() != EstadoPedido.CANCELADO);
+        if (entregaParcialRepository == null) return individuales
+                .sort(Comparator.comparing(Pedido::getOrdenEntrega, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(Pedido::getCreadoEn, Comparator.nullsLast(Comparator.naturalOrder())))
                 .flatMap(this::enriquecer);
+        return Mono.zip(individuales.collectList(), entregaParcialRepository.findByRepartidorId(repartidorId)
+                        .filter(entrega -> entrega.getEstado() != com.example.backend.model.EstadoEntregaParcial.ENTREGADA
+                                && entrega.getEstado() != com.example.backend.model.EstadoEntregaParcial.CANCELADA
+                                && entrega.getEstado() != com.example.backend.model.EstadoEntregaParcial.RESUELTA)
+                        .collectList())
+                .flatMapMany(tupla -> {
+                    List<EntregaParcial> entregas = tupla.getT2();
+                    return Flux.concat(Flux.fromIterable(tupla.getT1()),
+                                    Flux.fromIterable(entregas).flatMap(entrega -> pedidoRepository.findById(entrega.getPedidoId())))
+                            .distinct(Pedido::getId)
+                            .flatMap(pedido -> enriquecer(pedido).map(response -> {
+                                List<PedidoDTO.EntregaParcialResponse> propias = entregas.stream()
+                                        .filter(entrega -> pedido.getId().equals(entrega.getPedidoId()))
+                                        .map(mapper::toDTO).toList();
+                                if (!propias.isEmpty()) {
+                                    response.setEntregasParciales(propias);
+                                    response.setRepartidorId(repartidorId);
+                                    Map<String, Integer> cantidadesPropias = new LinkedHashMap<>();
+                                    propias.forEach(entrega -> entrega.getProductos().forEach(linea ->
+                                            cantidadesPropias.merge(linea.getProductoId(), linea.getCantidadAsignada(), Integer::sum)));
+                                    response.setProductos(response.getProductos().stream()
+                                            .filter(linea -> cantidadesPropias.containsKey(linea.getProductoId()))
+                                            .map(linea -> new DetallePedidoDTO(linea.getId(), linea.getProductoId(),
+                                                    cantidadesPropias.get(linea.getProductoId()), null, null)).toList());
+                                    response.setProgresoProductos(response.getProgresoProductos().stream()
+                                            .filter(item -> cantidadesPropias.containsKey(item.getProductoId()))
+                                            .map(item -> new com.example.backend.model.ProgresoProductoPedido(
+                                                    item.getProductoId(), cantidadesPropias.get(item.getProductoId()),
+                                                    cantidadesPropias.get(item.getProductoId()), 0,
+                                                    cantidadesPropias.get(item.getProductoId()))).toList());
+                                }
+                                return response;
+                            }));
+                })
+                .sort(Comparator.comparing(PedidoDTO.Response::getAsignadoEn,
+                        Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(PedidoDTO.Response::getCreadoEn,
+                                Comparator.nullsLast(Comparator.naturalOrder())));
     }
 
     private Flux<PedidoDTO.Response> ordenados(Flux<PedidoDTO.Response> flux) {
@@ -494,7 +531,24 @@ public class PedidoService {
         return detallePedidoRepository.findByPedidoId(pedido.getId())
                 .map(mapper::toDTO)
                 .collectList()
-                .map(detalle -> mapper.toDTO(pedido, detalle));
+                .flatMap(detalle -> {
+                    PedidoDTO.Response response = mapper.toDTO(pedido, detalle);
+                    if (entregaParcialRepository == null) return Mono.just(response);
+                    return entregaParcialRepository.findByPedidoId(pedido.getId())
+                            .map(mapper::toDTO).collectList()
+                            .flatMap(entregas -> Flux.fromIterable(entregas)
+                                    .flatMap(entrega -> entregaParcialRepository.estadoReserva(entrega.getReservaId())
+                                            .doOnNext(entrega::setReservaEstado)
+                                            .then(repartidorRepository.findById(entrega.getRepartidorId()))
+                                            .filter(repartidor -> GpsElegibilidad.ubicacionReciente(
+                                                    repartidor.getUbicacionActual(), gpsMaxAgeMinutes))
+                                            .map(repartidor -> {
+                                                entrega.setUbicacionRepartidor(mapper.toDTO(repartidor.getUbicacionActual()));
+                                                return entrega;
+                                            }).defaultIfEmpty(entrega))
+                                    .collectList())
+                            .map(entregasConGps -> { response.setEntregasParciales(entregasConGps); return response; });
+                });
     }
 
     public Mono<PedidoDTO.AlertasResponse> alertas() {
@@ -668,6 +722,7 @@ public class PedidoService {
                                         );
 
                                         return reservarStockVehiculo(pedido)
+                                                .then(inicializarProgresoIndividual(pedido))
                                                 .then(pedidoRepository.save(pedido))
                                                 .flatMap(guardado -> notificarRepartidorAsignado(guardado)
                                                         .then(repartidorRepository.iniciarSiguienteEntrega(guardado.getRepartidorId()))
@@ -717,24 +772,81 @@ public class PedidoService {
                             .filter(repartidor -> GpsElegibilidad.ubicacionReciente(
                                     repartidor.getUbicacionActual(), gpsMaxAgeMinutes))
                             .collectList()
-                            .flatMapMany(disponibles -> ordenarCandidatosPorEta(disponibles, destino))
-                            .concatMap(repartidor -> asignarRepartidor(pedidoId, repartidor.getId(), false)
-                                    .doOnError(error -> log.debug(
-                                            "Candidato rechazado pedidoId={} repartidorId={} vehiculoId={} estado={} gpsValido={} motivo={}",
-                                            pedidoId, repartidor.getId(), repartidor.getVehiculoId(), repartidor.getEstado(),
-                                            GpsElegibilidad.ubicacionReciente(
-                                                    repartidor.getUbicacionActual(), gpsMaxAgeMinutes), error.getMessage()))
-                                    .onErrorResume(OperacionInvalidaException.class, error ->
-                                            esCandidatoNoElegible(error)
-                                                    ? guardarRechazoYContinuar(ultimoRechazo, error)
-                                                    : Mono.error(error)))
-                            .next()
-                            .switchIfEmpty(Mono.defer(() -> {
-                                AsignacionPendienteException rechazo = ultimoRechazo.get();
-                                return Mono.error(rechazo != null ? rechazo : new AsignacionPendienteException(
-                                        "SIN_REPARTIDORES", "No hay repartidores elegibles con GPS, vehículo, stock y ruta"));
-                            }));
+                            .flatMap(disponibles -> ordenarCandidatosPorEta(disponibles, destino).collectList()
+                                    .flatMap(ordenados -> Flux.fromIterable(ordenados)
+                                            .concatMap(repartidor -> asignarRepartidor(pedidoId, repartidor.getId(), false)
+                                                    .doOnError(error -> log.debug(
+                                                            "Candidato individual rechazado pedidoId={} repartidorId={} vehiculoId={} motivo={}",
+                                                            pedidoId, repartidor.getId(), repartidor.getVehiculoId(), error.getMessage()))
+                                                    .onErrorResume(OperacionInvalidaException.class, error ->
+                                                            esCandidatoNoElegible(error)
+                                                                    ? guardarRechazoYContinuar(ultimoRechazo, error)
+                                                                    : Mono.error(error)))
+                                            .next()
+                                            .switchIfEmpty(Mono.defer(() -> intentarAsignacionMultiple(pedido, ordenados, ultimoRechazo.get())))));
                 });
+    }
+
+    private Mono<PedidoDTO.Response> intentarAsignacionMultiple(
+            Pedido pedido, List<Repartidor> candidatosOrdenados, AsignacionPendienteException ultimoRechazo) {
+        if (entregaParcialRepository == null || candidatosOrdenados.size() < 2) {
+            return Mono.error(ultimoRechazo != null ? ultimoRechazo
+                    : new AsignacionPendienteException("SIN_REPARTIDORES", "No hay repartidores elegibles con GPS, vehículo, stock y ruta."));
+        }
+        return detallePedidoRepository.findByPedidoId(pedido.getId()).collectList().flatMap(detalles -> {
+            Map<String, Integer> demanda = new LinkedHashMap<>();
+            detalles.forEach(detalle -> demanda.merge(detalle.getProductoId(), detalle.getCantidad(), Math::addExact));
+            if (demanda.isEmpty()) return Mono.error(new AsignacionPendienteException(
+                    "PEDIDO_SIN_PRODUCTOS", "El pedido no contiene productos asignables."));
+            return Flux.fromIterable(candidatosOrdenados)
+                    .filter(repartidor -> StringUtils.hasText(repartidor.getVehiculoId()))
+                    .concatMap(repartidor -> inventarioVehiculoRepository.listarPorVehiculo(repartidor.getVehiculoId())
+                            .collectList().map(stocks -> {
+                                Map<String, Integer> disponible = new LinkedHashMap<>();
+                                for (var stock : stocks) {
+                                    if (demanda.containsKey(stock.getProductoId())) {
+                                        if (disponible.put(stock.getProductoId(), Math.max(0, stock.getDisponible())) != null) {
+                                            return null;
+                                        }
+                                    }
+                                }
+                                return new PlanificadorRepartoMultiple.Candidato(repartidor.getId(),
+                                        repartidor.getVehiculoId(), candidatosOrdenados.indexOf(repartidor) + 1.0, disponible);
+                            }).onErrorResume(error -> Mono.justOrEmpty((PlanificadorRepartoMultiple.Candidato) null)))
+                    .filter(java.util.Objects::nonNull)
+                    .collectList()
+                    .flatMap(candidatos -> {
+                        List<PlanificadorRepartoMultiple.Candidato> sinCandidatoIndividual = candidatos.stream()
+                                .filter(candidato -> demanda.entrySet().stream().anyMatch(producto ->
+                                        candidato.stockDisponible().getOrDefault(producto.getKey(), 0) < producto.getValue()))
+                                .toList();
+                        List<PlanificadorRepartoMultiple.Asignacion> plan =
+                                PlanificadorRepartoMultiple.planificar(demanda, sinCandidatoIndividual);
+                        if (plan.size() < 2) return Mono.error(new AsignacionPendienteException(
+                                "STOCK_COMBINADO_INSUFICIENTE", "Ninguna moto cubre el pedido completo y el stock combinado libre no alcanza."));
+                        String token = UUID.randomUUID().toString();
+                        return pedidoRepository.iniciarAsignacion(pedido.getId(), token)
+                                .flatMap(iniciado -> {
+                                    if (!iniciado) return Mono.error(new AsignacionPendienteException(
+                                            "ASIGNACION_EN_CURSO", "El pedido ya se está asignando en otra instancia."));
+                                    return inventarioVehiculoRepository.reservarPlanMultiple(pedido.getId(), token, demanda, plan)
+                                            .flatMap(entregas -> pedidoRepository.finalizarAsignacion(pedido.getId(), token)
+                                                    .then(Flux.fromIterable(entregas)
+                                                            .flatMap(entrega -> repartidorRepository.findById(entrega.getRepartidorId())
+                                                                    .flatMap(repartidor -> notificacionService.crear(
+                                                                            repartidor.getUsuarioId(), "Entrega parcial asignada",
+                                                                            "Se asignó tu parte del pedido " + pedido.getNumeroComercial() + "."))
+                                                                    .onErrorResume(error -> {
+                                                                        log.warn("No se pudo notificar la entrega parcial {}", entrega.getId(), error);
+                                                                        return Mono.empty();
+                                                                    }))
+                                                            .then(buscar(pedido.getId()))))
+                                            .onErrorResume(error -> pedidoRepository.finalizarAsignacion(pedido.getId(), token)
+                                                    .onErrorResume(ignorado -> Mono.empty()).then(Mono.error(error)));
+                                })
+                                .flatMap(this::enriquecer);
+                    });
+        });
     }
 
     private Mono<PedidoDTO.Response> guardarRechazoYContinuar(
@@ -998,7 +1110,15 @@ public class PedidoService {
                                 "Solo se puede validar un pedido PENDIENTE; estado actual: " + pedido.getEstado()
                         ));
                     }
-                    return cambiarEstado(pedidoId, EstadoPedido.CONFIRMADO, "Validado por supervisión");
+                    // A confirmation must follow a successful assignment and its stock reservation.
+                    // Validation retries assignment instead of changing the commercial state directly.
+                    return asignarRepartidorAutomatico(pedidoId)
+                            .onErrorResume(error -> registrarFalloAsignacion(pedidoId, error)
+                                    .onErrorResume(registroError -> {
+                                        log.error("Could not persist assignment failure for order {}", pedidoId, registroError);
+                                        return Mono.empty();
+                                    })
+                                    .then(buscar(pedidoId).flatMap(this::enriquecer)));
                 });
     }
 
@@ -1079,6 +1199,13 @@ public class PedidoService {
     }
 
     private Mono<Pedido> validarTransicion(Pedido pedido, EstadoPedido nuevoEstado) {
+        if (pedido.getEstado() == EstadoPedido.PENDIENTE
+                && nuevoEstado == EstadoPedido.CONFIRMADO) {
+            return Mono.error(new OperacionInvalidaException(
+                    "No se puede confirmar sin asignacion y reserva de inventario. Reintente la asignacion del pedido."
+            ));
+        }
+
         EnumSet<EstadoPedido> permitidos = EnumSet.noneOf(EstadoPedido.class);
         permitidos.addAll(List.of(siguientesEstados(pedido.getEstado())));
 
@@ -1126,8 +1253,10 @@ public class PedidoService {
     private Mono<Pedido> aplicarEfectosSecundarios(Pedido pedido, EstadoPedido nuevoEstado) {
         Mono<Void> movimientoStock;
         if (nuevoEstado == EstadoPedido.CANCELADO) {
-            movimientoStock = reponerReservaPlantaLegada(pedido)
-                    .then(inventarioVehiculoRepository.liberarReserva(pedido.getId()));
+            movimientoStock = pedido.getModalidadReparto() == com.example.backend.model.ModalidadReparto.MULTIPLE
+                    ? inventarioVehiculoRepository.cancelarPlanMultiple(pedido)
+                    : reponerReservaPlantaLegada(pedido)
+                            .then(inventarioVehiculoRepository.liberarReserva(pedido.getId()));
         } else if (nuevoEstado == EstadoPedido.ENTREGADO) {
             movimientoStock = inventarioVehiculoRepository.confirmarEntregaPedido(pedido.getId());
         } else {
@@ -1235,6 +1364,18 @@ public class PedidoService {
                         error -> new OperacionInvalidaException(error.getMessage()));
     }
 
+    private Mono<Void> inicializarProgresoIndividual(Pedido pedido) {
+        return detallePedidoRepository.findByPedidoId(pedido.getId()).collectList().doOnNext(detalles -> {
+            Map<String, Integer> cantidades = new LinkedHashMap<>();
+            detalles.forEach(detalle -> cantidades.merge(detalle.getProductoId(), detalle.getCantidad(), Math::addExact));
+            pedido.setModalidadReparto(com.example.backend.model.ModalidadReparto.INDIVIDUAL);
+            pedido.setProgresoProductos(cantidades.entrySet().stream()
+                    .map(entrada -> new com.example.backend.model.ProgresoProductoPedido(
+                            entrada.getKey(), entrada.getValue(), entrada.getValue(), 0, entrada.getValue()))
+                    .toList());
+        }).then();
+    }
+
     private Mono<Repartidor> actualizarEstadoRepartidor(String repartidorId, EstadoRepartidor estado) {
         return repartidorRepository.actualizarEstado(repartidorId, estado)
                 .then(repartidorRepository.findById(repartidorId));
@@ -1302,6 +1443,43 @@ public class PedidoService {
                                                     : Mono.empty())
                                                     .then(enriquecer(actual))));
                         })));
+    }
+
+    public Mono<PedidoDTO.Response> iniciarEntregaParcial(String pedidoId, String entregaId, String uid) {
+        return entregaParcialRepository.transicionar(pedidoId, entregaId, uid,
+                        com.example.backend.model.EstadoEntregaParcial.EN_CAMINO, null, false)
+                .then(buscar(pedidoId)).flatMap(this::enriquecer);
+    }
+
+    public Mono<PedidoDTO.Response> registrarLlegadaParcial(String pedidoId, String entregaId, String uid) {
+        return entregaParcialRepository.transicionar(pedidoId, entregaId, uid,
+                        com.example.backend.model.EstadoEntregaParcial.EN_CAMINO, null, true)
+                .then(buscar(pedidoId)).flatMap(this::enriquecer);
+    }
+
+    public Mono<PedidoDTO.Response> registrarEntregaParcialFallida(
+            String pedidoId, String entregaId, String uid, PedidoDTO.EntregaFallidaRequest request) {
+        return entregaParcialRepository.transicionar(pedidoId, entregaId, uid,
+                        com.example.backend.model.EstadoEntregaParcial.FALLIDA, request.getMotivo(), false)
+                .then(buscar(pedidoId)).flatMap(this::enriquecer);
+    }
+
+    public Mono<PedidoDTO.Response> resolverEntregaParcialFallida(String pedidoId, String entregaId, String uid,
+            PedidoDTO.ResolverEntregaRequest request) {
+        return inventarioVehiculoRepository.resolverEntregaFallida(pedidoId, entregaId, uid, request)
+                .flatMap(entrega -> buscar(pedidoId).flatMap(this::enriquecer));
+    }
+
+    public Mono<PedidoDTO.Response> confirmarEntregaParcial(String pedidoId, String entregaId, String uid) {
+        return inventarioVehiculoRepository.confirmarEntregaParcial(pedidoId, entregaId, uid)
+                .flatMap(entrega -> {
+                    Mono<Void> reevaluar = entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.ENTREGADA
+                            ? reevaluarColaPendientePorEvento().onErrorResume(error -> {
+                                log.error("La entrega parcial {} terminó, pero no se pudo reevaluar la cola", entregaId, error);
+                                return Mono.empty();
+                            }) : Mono.empty();
+                    return reevaluar.then(buscar(pedidoId)).flatMap(this::enriquecer);
+                });
     }
 
     public Mono<PedidoDTO.Response> registrarEntregaFallida(String pedidoId,

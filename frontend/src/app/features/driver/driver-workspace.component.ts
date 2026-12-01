@@ -44,8 +44,9 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
 
   readonly tieneEntregasActivas = computed(() =>
     this.service.pedidos().some(pedido =>
-      pedido.estado !== 'ENTREGADO' &&
-      pedido.estado !== 'CANCELADO'
+      pedido.modalidadReparto === 'MULTIPLE'
+        ? (pedido.entregasParciales ?? []).some(entrega => !['ENTREGADA', 'CANCELADA', 'RESUELTA'].includes(entrega.estado))
+        : pedido.estado !== 'ENTREGADO' && pedido.estado !== 'CANCELADO'
     )
   );
 
@@ -58,13 +59,26 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
   );
 
   readonly entregaActual = computed<Pedido | null>(() =>
-    this.pedidosEnCola().find(pedido => pedido.estado === 'EN_CAMINO') ??
-    this.pedidosEnCola()[0] ?? null
+    this.pedidosEnCola().find(pedido => this.estadoEntrega(pedido) === 'EN_CAMINO') ??
+    this.pedidosEnCola().find(pedido => !['ENTREGADO', 'CANCELADO', 'RESUELTA'].includes(this.estadoEntrega(pedido))) ?? null
   );
 
   readonly proximasEntregas = computed(() =>
     this.pedidosEnCola().filter(pedido => pedido.id !== this.entregaActual()?.id)
   );
+
+  entregaParcial(pedido: Pedido) {
+    const repartidorId = this.service.repartidorProfile()?.id;
+    return pedido.entregasParciales?.find(entrega => !repartidorId || entrega.repartidorId === repartidorId);
+  }
+
+  estadoEntrega(pedido: Pedido): string {
+    return this.entregaParcial(pedido)?.estado ?? pedido.estado;
+  }
+
+  llegadaPedido(pedido: Pedido): string | undefined {
+    return this.entregaParcial(pedido)?.llegadaEn ?? pedido.llegadaEn;
+  }
 
   readonly guardandoEstado = signal(false);
 
@@ -329,10 +343,13 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
   async marcarLlegada(
     pedidoId: string
   ): Promise<void> {
-
-    await this.service.registrarLlegada(
-      pedidoId
-    );
+    const pedido = this.service.pedidos().find(item => item.id === pedidoId);
+    const entrega = pedido && this.entregaParcial(pedido);
+    if (pedido?.modalidadReparto === 'MULTIPLE' && entrega) {
+      await this.service.registrarLlegadaParcial(pedidoId, entrega.id);
+    } else {
+      await this.service.registrarLlegada(pedidoId);
+    }
 
     await this.service.reloadMisEntregas();
 
@@ -344,10 +361,14 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     estado: 'ENTREGADO' | 'EN_CAMINO'
   ): Promise<void> {
 
-    await this.service.changeOrderStatus(
-      pedidoId,
-      estado
-    );
+    const pedido = this.service.pedidos().find(item => item.id === pedidoId);
+    const entrega = pedido && this.entregaParcial(pedido);
+    if (pedido?.modalidadReparto === 'MULTIPLE' && entrega) {
+      if (estado === 'EN_CAMINO') await this.service.iniciarEntregaParcial(pedidoId, entrega.id);
+      else await this.service.confirmarEntregaParcial(pedidoId, entrega.id);
+    } else {
+      await this.service.changeOrderStatus(pedidoId, estado);
+    }
 
     await this.service.reloadMisEntregas();
 
@@ -400,10 +421,12 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
       return;
     }
 
-    await this.service.registrarEntregaFallida(
-      pedido.id,
-      motivo
-    );
+    const entrega = this.entregaParcial(pedido);
+    if (pedido.modalidadReparto === 'MULTIPLE' && entrega) {
+      await this.service.registrarEntregaParcialFallida(pedido.id, entrega.id, motivo);
+    } else {
+      await this.service.registrarEntregaFallida(pedido.id, motivo);
+    }
 
     this.pedidoFallido.set(null);
 

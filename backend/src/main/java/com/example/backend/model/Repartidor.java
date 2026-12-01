@@ -39,6 +39,9 @@ public class Repartidor implements EntidadFirestore {
     /** Secuencia monotónica para ordenar la cola persistente de entregas del conductor. */
     private long ultimaOrdenEntrega;
 
+    /** Bloqueo transaccional de una asignación múltiple; se limpia al cerrar esa entrega. */
+    private String entregaActivaId;
+
     @ServerTimestamp
     private Date creadoEn;
 }

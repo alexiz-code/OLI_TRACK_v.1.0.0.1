@@ -124,6 +124,9 @@ public class ProductoService {
                     producto.setCategoria(request.getCategoria());
                     producto.setPrecioUnitario(request.getPrecioUnitario());
                     producto.setUnidadMedida(request.getUnidadMedida());
+                    if (request.getPesoUnitarioKg() != null) {
+                        producto.setPesoUnitarioKg(request.getPesoUnitarioKg());
+                    }
                     if (request.getImagenUrl() != null
                             && !request.getImagenUrl().equals(producto.getImagenUrl())) {
                         producto.setImagenUrl(request.getImagenUrl());

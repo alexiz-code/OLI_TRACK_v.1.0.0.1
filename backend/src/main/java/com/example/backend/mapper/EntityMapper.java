@@ -13,6 +13,7 @@ import com.example.backend.model.Cliente;
 import com.example.backend.model.DetallePedido;
 import com.example.backend.model.Inventario;
 import com.example.backend.model.Pedido;
+import com.example.backend.model.EntregaParcial;
 import com.example.backend.model.Producto;
 import com.example.backend.model.Repartidor;
 import com.example.backend.model.Ubicacion;
@@ -157,6 +158,7 @@ public class EntityMapper {
         producto.setCategoria(dto.getCategoria());
         producto.setPrecioUnitario(dto.getPrecioUnitario());
         producto.setUnidadMedida(dto.getUnidadMedida());
+        producto.setPesoUnitarioKg(dto.getPesoUnitarioKg());
         producto.setImagenUrl(dto.getImagenUrl());
         producto.setActivo(true);
         return producto;
@@ -176,7 +178,8 @@ public class EntityMapper {
                 model.getImagenUrl(),
                 model.isActivo(),
                 model.getCreadoEn(),
-                null
+                null,
+                model.getPesoUnitarioKg()
         );
     }
 
@@ -217,7 +220,7 @@ public class EntityMapper {
         if (model == null) {
             return null;
         }
-        return new PedidoDTO.Response(
+        PedidoDTO.Response response = new PedidoDTO.Response(
                 model.getId(),
                 model.getNumeroComercial(),
                 model.getClienteId(),
@@ -246,8 +249,30 @@ public class EntityMapper {
                 model.getTiempoEstimadoMinutos(),
                 tiempoAtencion(model),
                 model.getOrdenEntrega(),
-                model.getAsignadoEn()
+                model.getAsignadoEn(),
+                model.getModalidadReparto() == null
+                        ? com.example.backend.model.ModalidadReparto.INDIVIDUAL : model.getModalidadReparto(),
+                model.getProgresoProductos() == null ? List.of() : List.copyOf(model.getProgresoProductos()),
+                List.of()
         );
+        return response;
+    }
+
+    public PedidoDTO.EntregaParcialResponse toDTO(EntregaParcial model) {
+        if (model == null) return null;
+        return new PedidoDTO.EntregaParcialResponse(
+                model.getId(), model.getPedidoId(), model.getRepartidorId(), model.getVehiculoId(), null,
+                model.getProductos() == null ? List.of() : model.getProductos().stream()
+                        .map(linea -> new PedidoDTO.LineaEntregaParcialResponse(linea.getProductoId(),
+                                linea.getCantidadAsignada(), linea.getCantidadEntregada())).toList(),
+                model.getEstado(), model.getReservaId(), model.getAsignadoEn(), model.getInicioOperativoEn(),
+                model.getLlegadaEn(), model.getEntregadoEn(),
+                model.getIncidencias() == null ? List.of() : List.copyOf(model.getIncidencias()),
+                model.getMotivoEntregaFallida(),
+                model.getHistorialEstados() == null ? List.of() : model.getHistorialEstados().stream()
+                        .map(historial -> new PedidoDTO.HistorialEntregaParcialResponse(historial.getEstado(),
+                                historial.getFecha(), historial.getUsuarioId(), historial.getComentario())).toList(),
+                model.getOperacionId(), null, model.getResoluciones());
     }
 
     private List<PedidoDTO.HistorialEstadoDTO> toHistorialDTO(List<com.example.backend.model.HistorialEstado> lista) {

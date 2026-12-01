@@ -14,6 +14,7 @@ import {
 import {
   getAuth,
   initializeAuth,
+  connectAuthEmulator,
   browserSessionPersistence,
   signInWithEmailAndPassword,
   signOut,
@@ -95,6 +96,13 @@ export class AuthService {
           persistence: browserSessionPersistence
         })
       : getAuth(this.app);
+
+    if (isPlatformBrowser(platformId) && environment.firebaseEmulator) {
+      if (!environment.firebaseAuthEmulatorUrl || environment.firebase.projectId !== 'demo-olitrack-integration') {
+        throw new Error('La configuración local requiere el proyecto y endpoint de Firebase Emulator.');
+      }
+      connectAuthEmulator(this.auth, environment.firebaseAuthEmulatorUrl, { disableWarnings: true });
+    }
 
     onAuthStateChanged(this.auth, async (firebaseUser) => {
 

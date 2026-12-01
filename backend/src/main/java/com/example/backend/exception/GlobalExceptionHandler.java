@@ -53,6 +53,18 @@ public class GlobalExceptionHandler {
         return responder(HttpStatus.FORBIDDEN, "No tiene permisos para realizar esta acción", exchange, null);
     }
 
+    /** Denegaciones de propiedad/rol levantadas por la lógica del dominio. */
+    @ExceptionHandler(SecurityException.class)
+    public Mono<ResponseEntity<ErrorResponse>> manejarDenegacionDominio(SecurityException ex, ServerWebExchange exchange) {
+        return responder(HttpStatus.FORBIDDEN, "No tienes permiso para operar este recurso", exchange, null);
+    }
+
+    /** Conflictos de estado o precondiciones de negocio que deben poder corregirse. */
+    @ExceptionHandler(IllegalStateException.class)
+    public Mono<ResponseEntity<ErrorResponse>> manejarConflictoDeEstado(IllegalStateException ex, ServerWebExchange exchange) {
+        return responder(HttpStatus.CONFLICT, ex.getMessage(), exchange, null);
+    }
+
     /** Conserva los estados 4xx/5xx declarados por los servicios reactivos. */
     @ExceptionHandler(ResponseStatusException.class)
     public Mono<ResponseEntity<ErrorResponse>> manejarEstadoHttp(ResponseStatusException ex, ServerWebExchange exchange) {

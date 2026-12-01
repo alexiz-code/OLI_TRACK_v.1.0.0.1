@@ -26,4 +26,34 @@ class GlobalExceptionHandlerTest {
         assertEquals(409, response.getBody().getStatus());
         assertEquals("El repartidor ya tiene vehículo.", response.getBody().getMensaje());
     }
+
+    @Test
+    void denegacionDePropiedadDelDominioSeRespondeComoForbiddenSinExponerDetalles() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.patch("/api/pedidos/p1/entregas/e1/confirmar").build()
+        );
+
+        var response = handler.manejarDenegacionDominio(
+                new SecurityException("internal uid comparison details"), exchange
+        ).block();
+
+        assertEquals(HttpStatus.FORBIDDEN, response.getStatusCode());
+        assertEquals("No tienes permiso para operar este recurso", response.getBody().getMensaje());
+    }
+
+    @Test
+    void precondicionDeEstadoSeRespondeComoConflict() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.patch("/api/pedidos/p1/entregas/e1/resolver").build()
+        );
+
+        var response = handler.manejarConflictoDeEstado(
+                new IllegalStateException("La entrega ya fue resuelta"), exchange
+        ).block();
+
+        assertEquals(HttpStatus.CONFLICT, response.getStatusCode());
+        assertEquals("La entrega ya fue resuelta", response.getBody().getMensaje());
+    }
 }

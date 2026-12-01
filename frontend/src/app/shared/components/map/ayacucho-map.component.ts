@@ -48,6 +48,7 @@ const esc = (value: unknown): string =>
 
 interface RutaPedidoEnSeguimiento {
   pedidoId: string;
+  entregaParcial: boolean;
   ruta: RutaResponse | null;
   origenSolicitado?: { latitud: number; longitud: number };
   destinoSolicitado?: { latitud: number; longitud: number };
@@ -110,15 +111,19 @@ export class AyacuchoMapComponent {
   readonly ownBusinessLocation = input<{ latitud: number; longitud: number } | null>(null);
 
   readonly pedidosActivosPrivados = computed(() => this.pedidos().filter(p =>
-    !!p.repartidorId && ['CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado)));
+    ['CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado) &&
+    (!!p.repartidorId || (p.entregasParciales ?? []).some(e => !['ENTREGADA', 'CANCELADA', 'RESUELTA'].includes(e.estado)))));
 
   readonly esperandoAsignacion = computed(() => {
     const active = this.pedidos().filter(p => ['PENDIENTE', 'CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado));
-    return this.privateClientMode() && active.length > 0 && active.every(p => !p.repartidorId);
+    return this.privateClientMode() && active.length > 0 && active.every(p => !p.repartidorId
+      && !(p.entregasParciales ?? []).some(e => !['ENTREGADA', 'CANCELADA', 'RESUELTA'].includes(e.estado)));
   });
 
   readonly esperandoGps = computed(() => this.privateClientMode() && this.pedidosActivosPrivados().some(p =>
-    !this.repartidores().some(r => r.id === p.repartidorId && !!r.ubicacionActual)));
+    p.modalidadReparto === 'MULTIPLE'
+      ? (p.entregasParciales ?? []).some(e => !['ENTREGADA', 'CANCELADA', 'RESUELTA'].includes(e.estado) && !e.ubicacionRepartidor)
+      : !this.repartidores().some(r => r.id === p.repartidorId && !!r.ubicacionActual)));
 
   readonly selectCliente = output<Cliente>();
 
@@ -705,12 +710,24 @@ private async initMap(): Promise<void> {
 
   private renderRutas(): void {
     const pedidosPermitidos = this.privateClientMode()
-      ? this.pedidos().filter(p => !!p.repartidorId && ['CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado))
+      ? this.pedidos().filter(p => ['CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado))
       : this.pedidos();
-    const todosLosPedidosActivos = pedidosPermitidos.filter(pedido =>
-      !!pedido.repartidorId &&
+    const entregasParciales = pedidosPermitidos.flatMap(pedido =>
+      pedido.modalidadReparto === 'MULTIPLE'
+        ? (pedido.entregasParciales ?? [])
+          .filter(entrega => ['ASIGNADA', 'PREPARADA', 'EN_CAMINO'].includes(entrega.estado))
+          .map(entrega => ({ pedido, entrega }))
+        : []
+    );
+    const pedidosIndividuales = pedidosPermitidos.filter(pedido =>
+      pedido.modalidadReparto !== 'MULTIPLE' && !!pedido.repartidorId &&
       ['PENDIENTE', 'CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO'].includes(pedido.estado)
     );
+    const tasks: Array<{ pedido: typeof pedidosIndividuales[number]; key: string; partialId?: string; origin?: { latitud: number; longitud: number } }> = [];
+    for (const { pedido, entrega } of entregasParciales) {
+      if (entrega.ubicacionRepartidor) tasks.push({ pedido, key: `entrega:${entrega.id}`, partialId: entrega.id, origin: entrega.ubicacionRepartidor });
+    }
+    const todosLosPedidosActivos = pedidosIndividuales;
     const gruposPorRepartidor = new Map<string, typeof todosLosPedidosActivos>();
     for (const pedido of todosLosPedidosActivos) {
       const grupo = gruposPorRepartidor.get(pedido.repartidorId!) ?? [];
@@ -725,24 +742,27 @@ private async initMap(): Promise<void> {
       );
       return ordenados.find(pedido => pedido.estado === 'EN_CAMINO') ?? ordenados[0];
     });
-    const idsActivos = new Set(pedidosActivos.map(pedido => pedido.id));
+    tasks.push(...pedidosActivos.map(pedido => ({ pedido, key: pedido.id })));
+    const idsActivos = new Set(tasks.map(task => task.key));
 
-    for (const [pedidoId, state] of this.rutasPedidos) {
-      if (!idsActivos.has(pedidoId)) {
+    for (const [routeKey, state] of this.rutasPedidos) {
+      if (!idsActivos.has(routeKey)) {
         state.generacion++;
-        this.rutasPedidos.delete(pedidoId);
+        this.rutasPedidos.delete(routeKey);
       }
     }
 
-    for (const pedido of pedidosActivos) {
-      const repartidor = this.repartidores().find(item => item.id === pedido.repartidorId);
-      const origen = repartidor?.ubicacionActual;
+    for (const task of tasks) {
+      const { pedido, key } = task;
+      const repartidor = task.partialId ? null : this.repartidores().find(item => item.id === pedido.repartidorId);
+      const origen = task.origin ?? repartidor?.ubicacionActual;
       const destino = pedido.ubicacionEntrega;
-      let state = this.rutasPedidos.get(pedido.id);
+      let state = this.rutasPedidos.get(key);
 
       if (!state) {
         state = {
-          pedidoId: pedido.id,
+          pedidoId: task.partialId ?? pedido.id,
+          entregaParcial: !!task.partialId,
           ruta: null,
           solicitadoEn: 0,
           enCurso: false,
@@ -750,7 +770,7 @@ private async initMap(): Promise<void> {
           generacion: 0,
           pendiente: false
         };
-        this.rutasPedidos.set(pedido.id, state);
+        this.rutasPedidos.set(key, state);
       }
 
       if (
@@ -821,11 +841,14 @@ private async initMap(): Promise<void> {
       state.solicitudId = solicitudId;
       this.solicitudesRutaActiva++;
 
-      void this.rutasService.calcularPedido(state.pedidoId)
+      const solicitudRuta = state.entregaParcial
+        ? this.rutasService.calcularEntregaParcial(state.pedidoId)
+        : this.rutasService.calcularPedido(state.pedidoId);
+      void solicitudRuta
         .then(route => {
           if (
             state.generacion !== solicitudId ||
-            this.rutasPedidos.get(state.pedidoId) !== state
+            ![...this.rutasPedidos.values()].includes(state)
           ) {
             return;
           }
@@ -840,7 +863,7 @@ private async initMap(): Promise<void> {
         .catch(error => {
           if (
             state.generacion !== solicitudId ||
-            this.rutasPedidos.get(state.pedidoId) !== state
+            ![...this.rutasPedidos.values()].includes(state)
           ) {
             return;
           }

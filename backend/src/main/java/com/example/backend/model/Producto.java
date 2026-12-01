@@ -25,6 +25,8 @@ public class Producto implements EntidadFirestore {
     private String categoria;
     private BigDecimal precioUnitario;
     private String unidadMedida;
+    /** Peso neto por unidad comercial, en kilogramos. Null en productos legados o aún no configurados. */
+    private BigDecimal pesoUnitarioKg;
     private String imagenUrl;
     /** Ruta privada del objeto en Firebase Storage; imagenUrl es la ruta pública de la API. */
     private String imagenStoragePath;

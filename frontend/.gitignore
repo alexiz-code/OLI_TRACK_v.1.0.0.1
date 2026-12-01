@@ -42,3 +42,11 @@ __screenshots__/
 # System files
 .DS_Store
 Thumbs.db
+
+# Local Firebase Emulator and Playwright artifacts
+/firebase-debug.log
+/firestore-debug.log
+/.firebase/hosting.*.cache
+/test-results/
+/playwright-report/
+/playwright/.auth/

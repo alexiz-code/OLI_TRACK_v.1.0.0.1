@@ -1,16 +1,16 @@
 export const environment = {
   production: false,
+  firebaseEmulator: true,
+  firebaseAuthEmulatorUrl: 'http://127.0.0.1:9099',
 
-  apiUrl: typeof window === 'undefined'
-    ? 'http://localhost:8080/api'
-    : '/api',
+  apiUrl: 'http://127.0.0.1:8081/api',
 
   firebase: {
-    apiKey: "AIzaSyCC6skTHtXgWKqMIY_AbEKkD9amGb3-XYY",
-    authDomain: "olitrack-f0fcc.firebaseapp.com",
-    projectId: "olitrack-f0fcc",
-    storageBucket: "olitrack-f0fcc.firebasestorage.app",
-    messagingSenderId: "345576911273",
-    appId: "1:345576911273:web:6c9ea91d159b696af8d4b8"
+    apiKey: 'demo-api-key',
+    authDomain: 'demo-olitrack-integration.firebaseapp.com',
+    projectId: 'demo-olitrack-integration',
+    storageBucket: 'demo-olitrack-integration.appspot.com',
+    messagingSenderId: '000000000000',
+    appId: '1:000000000000:web:emulator'
     }
 };

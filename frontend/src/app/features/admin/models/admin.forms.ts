@@ -6,6 +6,7 @@ export interface ProductoForm {
   categoria: string;
   precioUnitario: number;
   unidadMedida: string;
+  pesoUnitarioKg: number | null;
   imagenUrl: string;
   stockInicial: number;
 }
@@ -39,6 +40,7 @@ export const PRODUCTO_VACIO = (): ProductoForm => ({
   categoria: '',
   precioUnitario: 0,
   unidadMedida: '',
+  pesoUnitarioKg: null,
   imagenUrl: '',
   stockInicial: 0
 });

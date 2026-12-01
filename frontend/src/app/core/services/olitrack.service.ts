@@ -1673,6 +1673,29 @@ async reloadClienteProfile(): Promise<void> {
     );
   }
 
+  async iniciarEntregaParcial(pedidoId: string, entregaId: string): Promise<void> {
+    await this.patchPedido(pedidoId, `/entregas/${encodeURIComponent(entregaId)}/en-camino`);
+  }
+
+  async registrarLlegadaParcial(pedidoId: string, entregaId: string): Promise<void> {
+    await this.patchPedido(pedidoId, `/entregas/${encodeURIComponent(entregaId)}/llegada`);
+  }
+
+  async confirmarEntregaParcial(pedidoId: string, entregaId: string): Promise<void> {
+    await this.patchPedido(pedidoId, `/entregas/${encodeURIComponent(entregaId)}/confirmar`);
+  }
+
+  async registrarEntregaParcialFallida(pedidoId: string, entregaId: string, motivo: string): Promise<void> {
+    await this.patchPedido(pedidoId, `/entregas/${encodeURIComponent(entregaId)}/fallida`, { motivo });
+  }
+
+  async resolverEntregaParcial(pedidoId: string, entregaId: string, request: {
+    idempotencyKey: string; accion: import('../models/pedido.models').AccionResolucionEntrega;
+    motivo: string; confirmacionFisica: boolean; transferenciaFisica?: boolean; nuevoRepartidorId?: string;
+  }): Promise<Pedido> {
+    return this.patchPedido(pedidoId, `/entregas-parciales/${encodeURIComponent(entregaId)}/resolver`, request);
+  }
+
   async registrarEntregaFallida(
     pedidoId: string,
     motivo: string,
