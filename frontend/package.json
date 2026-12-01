@@ -15,14 +15,14 @@
   "private": true,
   "packageManager": "npm@11.12.0",
   "dependencies": {
-    "@angular/common": "^21.2.25",
-    "@angular/compiler": "^21.2.25",
-    "@angular/core": "^21.2.25",
-    "@angular/forms": "^21.2.25",
-    "@angular/platform-browser": "^21.2.25",
-    "@angular/platform-server": "^21.2.25",
-    "@angular/router": "^21.2.25",
-    "@angular/ssr": "^21.2.24",
+    "@angular/common": "21.2.26",
+    "@angular/compiler": "21.2.26",
+    "@angular/core": "21.2.26",
+    "@angular/forms": "21.2.26",
+    "@angular/platform-browser": "21.2.26",
+    "@angular/platform-server": "21.2.26",
+    "@angular/router": "21.2.26",
+    "@angular/ssr": "21.2.31",
     "express": "^5.1.0",
     "firebase": "^12.19.0",
     "leaflet": "^1.9.4",
@@ -30,9 +30,9 @@
     "tslib": "^2.3.0"
   },
   "devDependencies": {
-    "@angular/build": "^21.2.24",
-    "@angular/cli": "^21.2.24",
-    "@angular/compiler-cli": "^21.2.25",
+    "@angular/build": "21.2.31",
+    "@angular/cli": "21.2.31",
+    "@angular/compiler-cli": "21.2.26",
     "@playwright/test": "^1.65.1",
     "@tailwindcss/postcss": "^4.1.12",
     "@types/express": "^5.0.1",
@@ -44,5 +44,12 @@
     "tailwindcss": "^4.1.12",
     "typescript": "~5.9.2",
     "vitest": "^4.0.8"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "1.14.5",
+    "pacote": {
+      "glob": "14.0.6",
+      "minimatch": "11.0.5"
+    }
   }
 }
