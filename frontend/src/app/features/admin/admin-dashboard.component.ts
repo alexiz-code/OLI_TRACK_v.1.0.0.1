@@ -26,6 +26,7 @@ import { PedidoRepartidorModalComponent } from '../../shared/components/pedido-r
 import { StockVehiculoModalComponent } from '../../shared/components/stock-vehiculo-modal.component';
 import { AdminVehiclesComponent } from './admin-vehicles.component';
 import { EntregaParcialResolucionComponent } from '../../shared/components/entrega-parcial-resolucion.component';
+import { agruparIngresos, AgrupacionIngresos } from '../shared/reporte-periodo';
 import {  OlitrackService, ProductoRequest} from '../../core/services/olitrack.service';
 import {  Cliente, MovimientoRequest, Pedido, Producto, Repartidor, Rol, Usuario} from '../../core/models/olitrack.models';
 
@@ -227,6 +228,46 @@ export class AdminDashboardComponent {
   readonly selectedRepartidorId =
     signal<string | undefined>(undefined);
   readonly vehiculoParaStock = signal<any | null>(null);
+  readonly filtroIngresos = signal<'HOY' | '7_DIAS' | 'MES' | 'RANGO'>('HOY');
+  readonly agrupacionIngresos = signal<AgrupacionIngresos>('DIA');
+  readonly fechaInicioIngresos = signal('');
+  readonly fechaFinIngresos = signal('');
+  readonly ingresosFechaHoy = computed(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date()));
+  readonly filasIngresosPeriodo = computed(() => {
+    const filas = this.service.ingresosDiariosRepartidor();
+    const hoy = this.ingresosFechaHoy();
+    const inicio7 = new Date(`${hoy}T12:00:00-05:00`);
+    inicio7.setDate(inicio7.getDate() - 6);
+    const fecha7 = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(inicio7);
+    const mes = hoy.slice(0, 7);
+    return filas.filter(fila => {
+      if (this.filtroIngresos() === 'HOY') return fila.fecha === hoy;
+      if (this.filtroIngresos() === '7_DIAS') return fila.fecha >= fecha7 && fila.fecha <= hoy;
+      if (this.filtroIngresos() === 'MES') return fila.fecha.startsWith(mes);
+      return (!this.fechaInicioIngresos() || fila.fecha >= this.fechaInicioIngresos())
+        && (!this.fechaFinIngresos() || fila.fecha <= this.fechaFinIngresos());
+    });
+  });
+  readonly resumenIngresosPeriodo = computed(() => {
+    const grupos = agruparIngresos(this.filasIngresosPeriodo(), this.agrupacionIngresos());
+    const periodos = new Map<string, any>();
+    for (const fila of grupos) {
+      const item = periodos.get(fila.fecha) ?? { fecha: fila.fecha, pedidosEntregados: 0, entregasParciales: 0, pedidos: 0, ventasLibres: 0, total: 0 };
+      item.pedidosEntregados += fila.pedidosEntregados;
+      item.entregasParciales += fila.entregasParciales;
+      item.pedidos += fila.ingresosPedidos;
+      item.ventasLibres += fila.ingresosVentasLibres;
+      item.total += fila.ingresosTotales;
+      periodos.set(fila.fecha, item);
+    }
+    return [...periodos.values()].sort((a, b) => b.fecha.localeCompare(a.fecha));
+  });
+  readonly ingresosPorRepartidorPeriodo = computed(() => agruparIngresos(this.filasIngresosPeriodo(), this.agrupacionIngresos()));
+  readonly totalIngresosPeriodo = computed(() => this.filasIngresosPeriodo()
+    .reduce((total, fila) => total + (fila.ingresosTotales ?? 0), 0));
+  readonly totalIngresosHoy = computed(() => this.service.ingresosDiariosRepartidor()
+    .filter(fila => fila.fecha === this.ingresosFechaHoy())
+    .reduce((total, fila) => total + (fila.ingresosTotales ?? 0), 0));
   readonly modoTransferencia = signal<'CARGA' | 'DEVOLUCION'>('CARGA');
 
   readonly selectedCliente =
@@ -646,7 +687,12 @@ export class AdminDashboardComponent {
   }
 
   repartidorDeVenta(repartidorId: string): string {
+    if (repartidorId === 'SIN_DESGLOSE') return 'Sin desglose';
     return this.service.nombreRepartidorVisible(repartidorId);
+  }
+
+  placaDeEntrega(repartidorId: string): string {
+    return this.service.repartidores().find(repartidor => repartidor.id === repartidorId)?.placaVehiculo ?? 'Sin placa';
   }
 
   seleccionarRepartidor(

@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
@@ -12,6 +12,7 @@ import { PedidoRepartidorModalComponent } from '../../shared/components/pedido-r
 import { StockVehiculoModalComponent } from '../../shared/components/stock-vehiculo-modal.component';
 import { AdminVehiclesComponent } from '../admin/admin-vehicles.component';
 import { EntregaParcialResolucionComponent } from '../../shared/components/entrega-parcial-resolucion.component';
+import { agruparIngresos, AgrupacionIngresos } from '../shared/reporte-periodo';
 
 import {
   EstadoPedido,
@@ -58,6 +59,38 @@ export class SupervisorOperationsComponent implements OnInit {
 
   readonly service = inject(OlitrackService);
   readonly ventasLibres = signal<any[]>([]);
+  readonly filtroIngresos = signal<'HOY' | '7_DIAS' | 'MES' | 'RANGO'>('HOY');
+  readonly agrupacionIngresos = signal<AgrupacionIngresos>('DIA');
+  readonly fechaInicioIngresos = signal('');
+  readonly fechaFinIngresos = signal('');
+  readonly hoyLima = computed(() => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date()));
+  readonly ingresosPeriodo = computed(() => {
+    const hoy = this.hoyLima();
+    const inicio = new Date(`${hoy}T12:00:00-05:00`);
+    inicio.setDate(inicio.getDate() - 6);
+    const desde7 = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(inicio);
+    const filas = this.service.ingresosDiariosRepartidor().filter(fila => {
+      if (this.filtroIngresos() === 'HOY') return fila.fecha === hoy;
+      if (this.filtroIngresos() === '7_DIAS') return fila.fecha >= desde7 && fila.fecha <= hoy;
+      if (this.filtroIngresos() === 'MES') return fila.fecha.startsWith(hoy.slice(0, 7));
+      return (!this.fechaInicioIngresos() || fila.fecha >= this.fechaInicioIngresos())
+        && (!this.fechaFinIngresos() || fila.fecha <= this.fechaFinIngresos());
+    });
+    return agruparIngresos(filas, this.agrupacionIngresos());
+  });
+  readonly resumenIngresosPeriodo = computed(() => {
+    const resumen = new Map<string, any>();
+    for (const fila of this.ingresosPeriodo()) {
+      const item = resumen.get(fila.fecha) ?? { fecha: fila.fecha, pedidosEntregados: 0, entregasParciales: 0, pedidos: 0, ventasLibres: 0, total: 0 };
+      item.pedidosEntregados += fila.pedidosEntregados;
+      item.entregasParciales += fila.entregasParciales;
+      item.pedidos += fila.ingresosPedidos;
+      item.ventasLibres += fila.ingresosVentasLibres;
+      item.total += fila.ingresosTotales;
+      resumen.set(fila.fecha, item);
+    }
+    return [...resumen.values()].sort((a, b) => b.fecha.localeCompare(a.fecha));
+  });
 
 
   // ============================================================

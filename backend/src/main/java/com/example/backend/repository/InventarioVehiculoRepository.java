@@ -32,6 +32,7 @@ import com.google.cloud.firestore.Transaction;
 import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.util.retry.Retry;
 
 import java.util.Date;
 import java.util.ArrayList;
@@ -41,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 
 @Repository
 public class InventarioVehiculoRepository extends FirestoreRepository<InventarioVehiculo> {
@@ -58,8 +60,8 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
     /** Reserva todas las motos, sus existencias y entregas parciales en una sola transacción. */
     public Mono<List<EntregaParcial>> reservarPlanMultiple(String pedidoId, String leaseToken,
             Map<String, Integer> demanda, List<com.example.backend.service.PlanificadorRepartoMultiple.Asignacion> plan) {
-        if (plan == null || plan.size() < 2 || plan.size() > 12 || demanda == null || demanda.isEmpty()) {
-            return Mono.error(new IllegalArgumentException("El plan múltiple debe incluir de 2 a 12 motos y productos."));
+        if (plan == null || plan.isEmpty() || plan.size() > 12 || demanda == null || demanda.isEmpty()) {
+            return Mono.error(new IllegalArgumentException("El plan de reparto debe incluir de 1 a 12 motos y productos."));
         }
         Map<String, Integer> totalPlan = new HashMap<>();
         plan.forEach(asignacion -> asignacion.cantidades().forEach(
@@ -103,11 +105,11 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 DocumentSnapshot repartidorDoc = transaction.get(repartidorRef).get();
                 Repartidor repartidor = repartidorDoc.exists() ? repartidorDoc.toObject(Repartidor.class) : null;
                 if (repartidor == null || !repartidor.isActivo() || repartidor.getUsuarioId() == null
-                        || repartidor.getEstado() != EstadoRepartidor.DISPONIBLE
+                        || (repartidor.getEstado() != EstadoRepartidor.DISPONIBLE
+                        && repartidor.getEstado() != EstadoRepartidor.EN_RUTA)
                         || !asignacion.vehiculoId().equals(repartidor.getVehiculoId())
-                        || (repartidor.getEntregaActivaId() != null && !repartidor.getEntregaActivaId().isBlank())
                         || !GpsElegibilidad.ubicacionReciente(repartidor.getUbicacionActual(), 10)) {
-                    throw new AsignacionPendienteException("VEHICULO_OCUPADO", "Una de las motos ya no está libre o su GPS está desactualizado.");
+                    throw new AsignacionPendienteException("VEHICULO_OCUPADO", "Una de las motos ya no está disponible o su GPS está desactualizado.");
                 }
                 DocumentReference usuarioRef = firestore.collection(Colecciones.USUARIOS).document(repartidor.getUsuarioId());
                 DocumentSnapshot usuarioDoc = transaction.get(usuarioRef).get();
@@ -125,11 +127,11 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 }
                 QuerySnapshot pedidosActivos = transaction.get(firestore.collection(Colecciones.PEDIDOS)
                         .whereEqualTo("repartidorId", repartidorId)).get();
-                if (pedidosActivos.getDocuments().stream().anyMatch(doc -> {
+                boolean pedidoActivo = pedidosActivos.getDocuments().stream().anyMatch(doc -> {
                     String estado = doc.getString("estado");
                     return estado != null && !EstadoPedido.ENTREGADO.name().equals(estado)
                             && !EstadoPedido.CANCELADO.name().equals(estado);
-                })) throw new AsignacionPendienteException("VEHICULO_OCUPADO", "Una moto ya tiene un pedido activo.");
+                });
                 QuerySnapshot inventarios = transaction.get(collection().whereEqualTo("vehiculoId", asignacion.vehiculoId())).get();
                 Map<String, DocumentSnapshot> docsPorProducto = new HashMap<>();
                 for (DocumentSnapshot doc : inventarios.getDocuments()) {
@@ -154,12 +156,20 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 }
                 QuerySnapshot entregasActivas = transaction.get(firestore.collection(Colecciones.ENTREGAS_PARCIALES)
                         .whereEqualTo("repartidorId", repartidorId)).get();
-                if (entregasActivas.getDocuments().stream().anyMatch(doc -> {
+                long entregasEnCamino = entregasActivas.getDocuments().stream()
+                        .filter(doc -> EstadoEntregaParcial.EN_CAMINO.name().equals(doc.getString("estado"))).count();
+                if (entregasEnCamino > 1) throw new AsignacionPendienteException(
+                        "ENTREGAS_ACTIVAS_INCONSISTENTES", "La moto ya tiene más de una entrega en camino.");
+                boolean entregaActiva = entregasEnCamino == 1;
+                boolean ocupado = repartidor.getEstado() == EstadoRepartidor.EN_RUTA
+                        || (repartidor.getEntregaActivaId() != null && !repartidor.getEntregaActivaId().isBlank())
+                        || pedidoActivo || entregaActiva;
+                if (!ocupado && entregasActivas.getDocuments().stream().anyMatch(doc -> {
                     String estado = doc.getString("estado");
-                    return estado != null && !List.of("ENTREGADA", "CANCELADA").contains(estado);
-                })) throw new AsignacionPendienteException("VEHICULO_OCUPADO", "Una moto ya tiene una entrega parcial activa.");
+                    return estado != null && !List.of("ENTREGADA", "CANCELADA", "RESUELTA").contains(estado);
+                })) throw new AsignacionPendienteException("VEHICULO_OCUPADO", "Una reserva previa está pendiente de asignación.");
                 validarCapacidadCarga(transaction, asignacion.vehiculoId(), vehiculo);
-                leidas.add(new AsignacionLeida(asignacion, repartidorRef, repartidor, vehiculoRef, stocks));
+                leidas.add(new AsignacionLeida(asignacion, repartidorRef, repartidor, vehiculoRef, stocks, ocupado));
             }
 
             List<EntregaParcial> nuevas = new ArrayList<>();
@@ -174,12 +184,20 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 entrega.setVehiculoId(asignacion.vehiculoId());
                 entrega.setReservaId("reserva-" + entregaId);
                 entrega.setOperacionId(operacionId);
-                entrega.setEstado(EstadoEntregaParcial.ASIGNADA);
+                // Esta transacción solo acepta motos libres: reservar y poner en ruta
+                // deben ser una única operación para evitar una entrega "activa" sin salida.
+                boolean iniciarAhora = !leida.ocupado();
+                entrega.setEstado(iniciarAhora ? EstadoEntregaParcial.EN_CAMINO : EstadoEntregaParcial.ASIGNADA);
                 entrega.setAsignadoEn(ahora);
+                if (iniciarAhora) entrega.setInicioOperativoEn(ahora);
                 entrega.setProductos(asignacion.cantidades().entrySet().stream()
                         .map(linea -> new LineaEntregaParcial(linea.getKey(), linea.getValue(), 0)).toList());
-                entrega.setHistorialEstados(new ArrayList<>(List.of(new HistorialEntregaParcial(
-                        EstadoEntregaParcial.ASIGNADA, ahora, "SISTEMA", "Reserva y asignación confirmadas."))));
+                List<HistorialEntregaParcial> historiaNueva = new ArrayList<>(List.of(
+                        new HistorialEntregaParcial(EstadoEntregaParcial.ASIGNADA, ahora, "SISTEMA",
+                                leida.ocupado() ? "Reserva confirmada; la moto está ocupada y la entrega queda en cola." : "Reserva confirmada.")));
+                if (iniciarAhora) historiaNueva.add(new HistorialEntregaParcial(EstadoEntregaParcial.EN_CAMINO, ahora,
+                        "SISTEMA", "Salida iniciada automáticamente al asignar la moto libre."));
+                entrega.setHistorialEstados(historiaNueva);
                 nuevas.add(entrega);
             }
             int numeroEscrituras = leidas.stream().mapToInt(l -> l.stocks().size() + 3).sum() + 1;
@@ -205,18 +223,23 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 reserva.put("creadoEn", ahora);
                 transaction.set(firestore.collection(Colecciones.RESERVAS_STOCK).document(entrega.getReservaId()), reserva);
                 transaction.set(firestore.collection(Colecciones.ENTREGAS_PARCIALES).document(entrega.getId()), entrega);
-                transaction.update(leida.repartidorRef(), "entregaActivaId", entrega.getId());
+                if (!leida.ocupado()) {
+                    transaction.update(leida.repartidorRef(), "entregaActivaId", entrega.getId(),
+                            "estado", EstadoRepartidor.EN_RUTA.name());
+                    transaction.update(leida.vehiculoRef(), "estadoOperativo", "EN_REPARTO", "actualizadoEn", ahora);
+                }
             }
             Pedido pedido = pedidoDoc.toObject(Pedido.class);
             List<HistorialEstado> historial = pedido == null || pedido.getHistorialEstados() == null
                     ? new ArrayList<>() : new ArrayList<>(pedido.getHistorialEstados());
             String nuevoEstado = estadoPedido;
             if (EstadoPedido.PENDIENTE.name().equals(estadoPedido)) {
-                nuevoEstado = EstadoPedido.CONFIRMADO.name();
                 historial.add(new HistorialEstado(EstadoPedido.CONFIRMADO, ahora, "SISTEMA", "Confirmado al reservar las entregas parciales."));
             }
+            boolean algunaEnCamino = nuevas.stream().anyMatch(entrega -> entrega.getEstado() == EstadoEntregaParcial.EN_CAMINO);
+            if (algunaEnCamino) nuevoEstado = EstadoPedido.EN_CAMINO.name();
             historial.add(new HistorialEstado(EstadoPedido.valueOf(nuevoEstado), ahora, "SISTEMA",
-                    "Plan múltiple reservado en " + nuevas.size() + " vehículos."));
+                    algunaEnCamino ? "Salida automática de las motos libres; las demás partes quedan en cola." : "Pedido reservado en la cola de reparto."));
             List<ProgresoProductoPedido> progreso = demanda.entrySet().stream()
                     .map(item -> new ProgresoProductoPedido(item.getKey(), item.getValue(), item.getValue(), 0, item.getValue())).toList();
             transaction.update(pedidoRef, "modalidadReparto", "MULTIPLE", "progresoProductos", progreso,
@@ -230,7 +253,7 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
     private record AsignacionLeida(
             com.example.backend.service.PlanificadorRepartoMultiple.Asignacion asignacion,
             DocumentReference repartidorRef, Repartidor repartidor,
-            DocumentReference vehiculoRef, Map<String, InventarioVehiculo> stocks) { }
+            DocumentReference vehiculoRef, Map<String, InventarioVehiculo> stocks, boolean ocupado) { }
 
     public Mono<Void> reservarParaPedido(
             String pedidoId,
@@ -537,7 +560,18 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 transaction.update(vehicleRef, "estadoOperativo", "DISPONIBLE", "actualizadoEn", ahora);
             }
             return entrega;
-        }));
+        })).retryWhen(Retry.backoff(10, Duration.ofMillis(200)).maxBackoff(Duration.ofSeconds(3))
+                .filter(InventarioVehiculoRepository::esConflictoTransitorioFirestore));
+    }
+
+    private static boolean esConflictoTransitorioFirestore(Throwable error) {
+        for (Throwable causa = error; causa != null; causa = causa.getCause()) {
+            if (causa instanceof com.google.api.gax.rpc.AbortedException) return true;
+            if (causa instanceof io.grpc.StatusRuntimeException status
+                    && (status.getStatus().getCode() == io.grpc.Status.Code.ABORTED
+                    || status.getStatus().getCode() == io.grpc.Status.Code.UNAVAILABLE)) return true;
+        }
+        return false;
     }
 
     /** Cancela de forma atómica las partes aún no iniciadas; nunca libera stock de una entrega fallida. */

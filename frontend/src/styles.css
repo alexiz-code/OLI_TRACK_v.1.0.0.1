@@ -1,5 +1,6 @@
 
 @import 'tailwindcss';
+@source not "../node_modules.antes-angular";
 
 @import 'leaflet/dist/leaflet.css';
 

@@ -767,7 +767,8 @@ public class PedidoService {
                             new java.util.concurrent.atomic.AtomicReference<>();
                     return repartidorService.sincronizarEstados()
                             .thenMany(repartidorRepository.findAll()
-                                    .filter(repartidor -> repartidor.getEstado() == EstadoRepartidor.DISPONIBLE))
+                                    .filter(repartidor -> repartidor.getEstado() == EstadoRepartidor.DISPONIBLE
+                                            || repartidor.getEstado() == EstadoRepartidor.EN_RUTA))
                             .filter(Repartidor::isActivo)
                             .filter(repartidor -> GpsElegibilidad.ubicacionReciente(
                                     repartidor.getUbicacionActual(), gpsMaxAgeMinutes))
@@ -816,13 +817,9 @@ public class PedidoService {
                     .filter(java.util.Objects::nonNull)
                     .collectList()
                     .flatMap(candidatos -> {
-                        List<PlanificadorRepartoMultiple.Candidato> sinCandidatoIndividual = candidatos.stream()
-                                .filter(candidato -> demanda.entrySet().stream().anyMatch(producto ->
-                                        candidato.stockDisponible().getOrDefault(producto.getKey(), 0) < producto.getValue()))
-                                .toList();
                         List<PlanificadorRepartoMultiple.Asignacion> plan =
-                                PlanificadorRepartoMultiple.planificar(demanda, sinCandidatoIndividual);
-                        if (plan.size() < 2) return Mono.error(new AsignacionPendienteException(
+                                PlanificadorRepartoMultiple.planificar(demanda, candidatos);
+                        if (plan.isEmpty()) return Mono.error(new AsignacionPendienteException(
                                 "STOCK_COMBINADO_INSUFICIENTE", "Ninguna moto cubre el pedido completo y el stock combinado libre no alcanza."));
                         String token = UUID.randomUUID().toString();
                         return pedidoRepository.iniciarAsignacion(pedido.getId(), token)
@@ -870,6 +867,7 @@ public class PedidoService {
         String normalizado = Normalizer.normalize(error.getMessage().toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
                 .replaceAll("\\p{M}", "");
         return normalizado.contains("no esta activo")
+                || normalizado.contains("repartidor no elegible para recibir pedidos")
                 || normalizado.contains("maximo de entregas activas")
                 || normalizado.contains("stock insuficiente")
                 || normalizado.contains("no tiene stock")
@@ -1461,7 +1459,11 @@ public class PedidoService {
             String pedidoId, String entregaId, String uid, PedidoDTO.EntregaFallidaRequest request) {
         return entregaParcialRepository.transicionar(pedidoId, entregaId, uid,
                         com.example.backend.model.EstadoEntregaParcial.FALLIDA, request.getMotivo(), false)
-                .then(buscar(pedidoId)).flatMap(this::enriquecer);
+                .flatMap(entrega -> repartidorRepository.iniciarSiguienteEntrega(entrega.getRepartidorId())
+                        .onErrorResume(error -> {
+                            log.error("No se pudo avanzar la cola tras fallar entrega parcial {}", entregaId, error);
+                            return Mono.empty();
+                        }).then(buscar(pedidoId))).flatMap(this::enriquecer);
     }
 
     public Mono<PedidoDTO.Response> resolverEntregaParcialFallida(String pedidoId, String entregaId, String uid,
@@ -1473,12 +1475,18 @@ public class PedidoService {
     public Mono<PedidoDTO.Response> confirmarEntregaParcial(String pedidoId, String entregaId, String uid) {
         return inventarioVehiculoRepository.confirmarEntregaParcial(pedidoId, entregaId, uid)
                 .flatMap(entrega -> {
+                    Mono<Void> avanzarMoto = entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.ENTREGADA
+                            ? repartidorRepository.iniciarSiguienteEntrega(entrega.getRepartidorId())
+                                    .onErrorResume(error -> {
+                                        log.error("La entrega parcial {} terminó, pero no se pudo iniciar la siguiente parada", entregaId, error);
+                                        return Mono.empty();
+                                    }) : Mono.empty();
                     Mono<Void> reevaluar = entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.ENTREGADA
                             ? reevaluarColaPendientePorEvento().onErrorResume(error -> {
-                                log.error("La entrega parcial {} terminó, pero no se pudo reevaluar la cola", entregaId, error);
+                                log.error("La entrega parcial {} terminó, pero no se pudo reevaluar la cola global", entregaId, error);
                                 return Mono.empty();
                             }) : Mono.empty();
-                    return reevaluar.then(buscar(pedidoId)).flatMap(this::enriquecer);
+                    return avanzarMoto.then(reevaluar).then(buscar(pedidoId)).flatMap(this::enriquecer);
                 });
     }
 

@@ -7,7 +7,12 @@ import com.example.backend.model.HistorialEstado;
 import com.example.backend.model.Pedido;
 import com.example.backend.model.ModalidadReparto;
 import com.example.backend.model.VentaLibre;
+import com.example.backend.model.EntregaParcial;
+import com.example.backend.model.EstadoEntregaParcial;
+import com.example.backend.model.LineaEntregaParcial;
+import com.example.backend.model.DetallePedido;
 import com.example.backend.repository.DetallePedidoRepository;
+import com.example.backend.repository.EntregaParcialRepository;
 import com.example.backend.repository.IncidenciaRepository;
 import com.example.backend.repository.PedidoRepository;
 import com.example.backend.repository.ProductoRepository;
@@ -32,6 +37,8 @@ class ReporteServiceTest {
     private ConfiguracionService configuracionService;
     private ReporteService reporteService;
     private com.example.backend.repository.VentaLibreRepository ventaLibreRepository;
+    private DetallePedidoRepository detallePedidoRepository;
+    private EntregaParcialRepository entregaParcialRepository;
 
     @BeforeEach
     void setUp() {
@@ -39,14 +46,17 @@ class ReporteServiceTest {
         incidenciaRepository = org.mockito.Mockito.mock(IncidenciaRepository.class);
         configuracionService = org.mockito.Mockito.mock(ConfiguracionService.class);
         ventaLibreRepository = org.mockito.Mockito.mock(com.example.backend.repository.VentaLibreRepository.class);
+        detallePedidoRepository = org.mockito.Mockito.mock(DetallePedidoRepository.class);
+        entregaParcialRepository = org.mockito.Mockito.mock(EntregaParcialRepository.class);
         reporteService = new ReporteService(
                 pedidoRepository,
-                org.mockito.Mockito.mock(DetallePedidoRepository.class),
+                detallePedidoRepository,
                 org.mockito.Mockito.mock(ProductoRepository.class),
                 incidenciaRepository,
                 configuracionService,
                 ventaLibreRepository
         );
+        org.springframework.test.util.ReflectionTestUtils.setField(reporteService, "entregaParcialRepository", entregaParcialRepository);
     }
 
     @Test
@@ -135,6 +145,112 @@ class ReporteServiceTest {
                 }).verifyComplete();
     }
 
+    @Test
+    void pedidoMultipleAbiertoConEntregaMonetizableYOtraLineaIncompletaSumaSoloLaParteVerificable() {
+        Pedido pedido = pedido("open-multiple", "09:00:00Z", null, null, null);
+        pedido.setEstado(EstadoPedido.EN_CAMINO);
+        pedido.setModalidadReparto(ModalidadReparto.MULTIPLE);
+        pedido.setTotal(new BigDecimal("50.00"));
+        EntregaParcial parcial = entrega("open-part", pedido.getId(), "driver-a", "2026-10-20T02:00:00Z",
+                new LineaEntregaParcial("known", 2, 2), new LineaEntregaParcial("missing", 1, 1));
+        when(pedidoRepository.findAll()).thenReturn(Flux.just(pedido));
+        when(ventaLibreRepository.findAll()).thenReturn(Flux.empty());
+        when(detallePedidoRepository.findAll()).thenReturn(Flux.just(detalle(pedido.getId(), "known", 5, "50.00")));
+        when(entregaParcialRepository.findAll()).thenReturn(Flux.just(parcial));
+
+        StepVerifier.create(reporteService.ingresosDiariosPorRepartidor())
+                .assertNext(filas -> {
+                    assertEquals(1, filas.size());
+                    assertEquals("2026-10-19", filas.get(0).getFecha());
+                    assertEquals("driver-a", filas.get(0).getRepartidorId());
+                    assertEquals(new BigDecimal("20.00"), filas.get(0).getIngresosPedidos());
+                    assertEquals(0, filas.get(0).getPedidosEntregados());
+                    assertEquals(1, filas.get(0).getEntregasParciales());
+                }).verifyComplete();
+    }
+
+    @Test
+    void pedidoMultipleHistoricoConDatosIncompletosConciliaTotalEnSinDesglose() {
+        Pedido pedido = pedido("closed-multiple", "09:00:00Z", null, null, null);
+        pedido.setEntregadoEn(Date.from(Instant.parse("2026-10-20T02:00:00Z")));
+        pedido.setEstado(EstadoPedido.ENTREGADO);
+        pedido.setModalidadReparto(ModalidadReparto.MULTIPLE);
+        pedido.setTotal(new BigDecimal("50.00"));
+        EntregaParcial parcial = entrega("closed-part", pedido.getId(), "driver-a", "2026-10-19T04:00:00Z",
+                new LineaEntregaParcial("known", 2, 2), new LineaEntregaParcial("missing", 1, 1));
+        when(pedidoRepository.findAll()).thenReturn(Flux.just(pedido));
+        when(ventaLibreRepository.findAll()).thenReturn(Flux.empty());
+        when(detallePedidoRepository.findAll()).thenReturn(Flux.just(detalle(pedido.getId(), "known", 5, "50.00")));
+        when(entregaParcialRepository.findAll()).thenReturn(Flux.just(parcial));
+
+        StepVerifier.create(reporteService.ingresosDiariosPorRepartidor())
+                .assertNext(filas -> {
+                    assertEquals(2, filas.size());
+                    ReporteDTO.IngresoDiarioRepartidorDTO atribuida = filas.stream()
+                            .filter(fila -> "driver-a".equals(fila.getRepartidorId())).findFirst().orElseThrow();
+                    ReporteDTO.IngresoDiarioRepartidorDTO sinDesglose = filas.stream()
+                            .filter(fila -> "SIN_DESGLOSE".equals(fila.getRepartidorId())).findFirst().orElseThrow();
+                    assertEquals("2026-10-18", atribuida.getFecha());
+                    assertEquals("2026-10-19", sinDesglose.getFecha());
+                    assertEquals(new BigDecimal("20.00"), atribuida.getIngresosPedidos());
+                    assertEquals(new BigDecimal("30.00"), sinDesglose.getIngresosPedidos());
+                    assertEquals(1, atribuida.getPedidosEntregados() + sinDesglose.getPedidosEntregados());
+                    assertEquals(new BigDecimal("50.00"), filas.stream().map(ReporteDTO.IngresoDiarioRepartidorDTO::getIngresosPedidos)
+                            .reduce(BigDecimal.ZERO, BigDecimal::add));
+                }).verifyComplete();
+    }
+
+    @Test
+    void pedidoDivididoEnCambioDeSemanaYMesCuentaCierreUnaVezYCadaEntregaEnSuFecha() {
+        Pedido pedido = pedido("split-cross-boundary", "09:00:00Z", "10:00:00Z", null, null);
+        pedido.setCreadoEn(Date.from(Instant.parse("2026-10-30T12:00:00Z")));
+        pedido.setEntregadoEn(Date.from(Instant.parse("2026-11-02T12:00:00Z")));
+        pedido.setEstado(EstadoPedido.ENTREGADO);
+        pedido.setModalidadReparto(ModalidadReparto.MULTIPLE);
+        pedido.setTotal(new BigDecimal("500.00"));
+        EntregaParcial domingo = entrega("part-sun", pedido.getId(), "moto-20", "2026-11-01T12:00:00Z",
+                new LineaEntregaParcial("bolsa", 20, 20));
+        EntregaParcial lunes = entrega("part-mon", pedido.getId(), "moto-30", "2026-11-02T12:00:00Z",
+                new LineaEntregaParcial("bolsa", 30, 30));
+        when(pedidoRepository.findAll()).thenReturn(Flux.just(pedido));
+        when(ventaLibreRepository.findAll()).thenReturn(Flux.empty());
+        when(detallePedidoRepository.findAll()).thenReturn(Flux.just(detalle(pedido.getId(), "bolsa", 50, "500.00")));
+        when(entregaParcialRepository.findAll()).thenReturn(Flux.just(domingo, lunes));
+
+        StepVerifier.create(reporteService.ingresosDiariosPorRepartidor())
+                .assertNext(filas -> {
+                    var domingoFila = filas.stream().filter(f -> "2026-11-01".equals(f.getFecha())).findFirst().orElseThrow();
+                    var lunesFila = filas.stream().filter(f -> "2026-11-02".equals(f.getFecha()) && "moto-30".equals(f.getRepartidorId())).findFirst().orElseThrow();
+                    var cierre = filas.stream().filter(f -> "2026-11-02".equals(f.getFecha()) && "SIN_DESGLOSE".equals(f.getRepartidorId())).findFirst().orElseThrow();
+                    assertEquals(0, domingoFila.getPedidosEntregados());
+                    assertEquals(1, domingoFila.getEntregasParciales());
+                    assertEquals(new BigDecimal("200.00"), domingoFila.getIngresosPedidos());
+                    assertEquals(0, lunesFila.getPedidosEntregados());
+                    assertEquals(1, lunesFila.getEntregasParciales());
+                    assertEquals(new BigDecimal("300.00"), lunesFila.getIngresosPedidos());
+                    assertEquals(1, cierre.getPedidosEntregados());
+                    assertEquals(2, filas.stream().mapToLong(ReporteDTO.IngresoDiarioRepartidorDTO::getEntregasParciales).sum());
+                    assertEquals(new BigDecimal("500.00"), filas.stream().map(ReporteDTO.IngresoDiarioRepartidorDTO::getIngresosTotales)
+                            .reduce(BigDecimal.ZERO, BigDecimal::add));
+                }).verifyComplete();
+    }
+
+    private DetallePedido detalle(String pedidoId, String productoId, int cantidad, String subtotal) {
+        DetallePedido detalle = new DetallePedido();
+        detalle.setPedidoId(pedidoId); detalle.setProductoId(productoId); detalle.setCantidad(cantidad);
+        detalle.setSubtotal(new BigDecimal(subtotal));
+        return detalle;
+    }
+
+    private EntregaParcial entrega(String id, String pedidoId, String driverId, String entregadoEn,
+                                   LineaEntregaParcial... lineas) {
+        EntregaParcial entrega = new EntregaParcial();
+        entrega.setId(id); entrega.setPedidoId(pedidoId); entrega.setRepartidorId(driverId);
+        entrega.setEstado(EstadoEntregaParcial.ENTREGADA); entrega.setEntregadoEn(Date.from(Instant.parse(entregadoEn)));
+        entrega.setProductos(List.of(lineas));
+        return entrega;
+    }
+
     private Pedido pedido(
             String id,
             String creadoEn,
@@ -147,7 +263,7 @@ class ReporteServiceTest {
         pedido.setRepartidorId("r1");
         pedido.setEstado(EstadoPedido.ENTREGADO);
         pedido.setCreadoEn(fecha(creadoEn));
-        pedido.setEntregadoEn(fecha(entregadoEn));
+        pedido.setEntregadoEn(entregadoEn == null ? null : fecha(entregadoEn));
         pedido.setLlegadaEn(llegadaEn == null ? null : fecha(llegadaEn));
         pedido.setHistorialEstados(salidaEn == null
                 ? List.of()

@@ -104,7 +104,12 @@ public class VehiculoService {
                         return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "Resuelve los pedidos activos antes de cambiar el vehículo a disponible o inactivo."));
                     v.setEstadoOperativo(estado); v.setActivo(!"INACTIVO".equals(estado)); v.setActualizadoEn(new Date());
                     String detalle = request.getMotivo() == null ? estado : estado + ": " + request.getMotivo();
-                    return vehiculoRepository.save(v).flatMap(guardado -> registrarHistorial(id, "CAMBIO_ESTADO", detalle, actual.getUid()).thenReturn(mapVehiculo(guardado)));
+                    return vehiculoRepository.save(v).flatMap(guardado -> registrarHistorial(id, "CAMBIO_ESTADO", detalle, actual.getUid())
+                            .then(("DISPONIBLE".equals(estado) || "EN_REPARTO".equals(estado))
+                                    && guardado.getRepartidorId() != null
+                                    ? repartidorRepository.iniciarSiguienteEntrega(guardado.getRepartidorId())
+                                    : Mono.empty())
+                            .thenReturn(mapVehiculo(guardado)));
                 })))
                 .doOnSuccess(response -> {
                     if (eventPublisher != null && "DISPONIBLE".equals(estado)) {

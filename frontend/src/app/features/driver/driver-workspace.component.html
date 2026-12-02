@@ -97,8 +97,8 @@
         </section>
       }
 
-      <section class="grid gap-4 lg:grid-cols-2">
-        <article class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+      <section class="grid min-w-0 gap-4 lg:grid-cols-2">
+        <article class="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p class="text-xs font-bold uppercase tracking-wide text-blue-600">Mi stock — {{ vehiculoAsignado()?.placa || 'Sin placa' }}</p>
@@ -129,7 +129,7 @@
           }
         </article>
 
-        <article class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+        <article class="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p class="text-xs font-bold uppercase tracking-wide text-blue-600">Venta libre</p>
@@ -174,14 +174,14 @@
       }
 
       <div
-        class="grid grid-cols-1 lg:grid-cols-12 gap-4"
+        class="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-12"
       >
 
         <!-- ================================= -->
         <!-- LISTA DE PEDIDOS -->
         <!-- ================================= -->
 
-        <div class="lg:col-span-6 space-y-4">
+        <div class="min-w-0 space-y-4 lg:col-span-6">
 
           <div
             *ngFor="let p of pedidosEnCola()"
@@ -225,6 +225,15 @@
 
                 {{ p.direccionEntrega }}
               </p>
+
+              @if (p.modalidadReparto === 'MULTIPLE' && entregaParcial(p); as miEntrega) {
+                <div class="w-full rounded-xl border border-blue-200 bg-blue-50 p-3">
+                  <p class="text-xs font-black uppercase tracking-wide text-blue-700">Tu entrega · {{ miEntrega.estado }}</p>
+                  @for (linea of miEntrega.productos; track linea.productoId) {
+                    <p class="mt-1 text-sm font-bold text-slate-800">{{ productoPorId(linea.productoId) }}: {{ linea.cantidadAsignada }} asignadas · {{ linea.cantidadEntregada }} entregadas</p>
+                  }
+                </div>
+              }
 
               @for (linea of p.productos; track linea.productoId) {
                 <p>{{ productoPorId(linea.productoId) }} · {{ linea.cantidad }} unidades</p>
@@ -324,17 +333,6 @@
                 </button>
               }
 
-              @if (p.modalidadReparto === 'MULTIPLE' && (estadoEntrega(p) === 'ASIGNADA' || estadoEntrega(p) === 'PREPARADA')) {
-                <button
-                  type="button"
-                  (click)="cambiarEstado(p.id, 'EN_CAMINO')"
-                  [disabled]="guardandoEstado()"
-                  class="flex-1 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white disabled:opacity-50"
-                >
-                  Iniciar mi ruta
-                </button>
-              }
-
               <!-- PASO 3: MARCAR LLEGADA -->
 
               <button
@@ -410,7 +408,7 @@
         <!-- ================================= -->
 
         <div
-          class="lg:col-span-6 bg-white p-2 rounded-2xl border border-slate-200 shadow-sm"
+          class="min-w-0 bg-white p-2 rounded-2xl border border-slate-200 shadow-sm lg:col-span-6"
         >
 
           <app-ayacucho-map

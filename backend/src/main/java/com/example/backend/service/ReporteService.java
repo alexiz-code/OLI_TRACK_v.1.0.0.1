@@ -13,7 +13,12 @@ import com.example.backend.repository.PedidoRepository;
 import com.example.backend.repository.ProductoRepository;
 import com.example.backend.repository.VentaLibreRepository;
 import com.example.backend.model.VentaLibre;
+import com.example.backend.model.EntregaParcial;
+import com.example.backend.model.EstadoEntregaParcial;
+import com.example.backend.model.ModalidadReparto;
+import com.example.backend.repository.EntregaParcialRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -47,6 +52,9 @@ public class ReporteService {
     private final ConfiguracionService configuracionService;
     private final VentaLibreRepository ventaLibreRepository;
 
+    @Autowired(required = false)
+    private EntregaParcialRepository entregaParcialRepository;
+
     public ReporteService(PedidoRepository pedidoRepository, DetallePedidoRepository detallePedidoRepository,
                            ProductoRepository productoRepository, IncidenciaRepository incidenciaRepository,
                            ConfiguracionService configuracionService, VentaLibreRepository ventaLibreRepository) {
@@ -60,26 +68,121 @@ public class ReporteService {
 
     /** Ingresos brutos por fecha de entrega/venta, separados por repartidor. */
     public Mono<List<ReporteDTO.IngresoDiarioRepartidorDTO>> ingresosDiariosPorRepartidor() {
-        return Mono.zip(pedidoRepository.findAll().collectList(), ventaLibreRepository.findAll().collectList())
+        Flux<EntregaParcial> entregasFlux = entregaParcialRepository == null
+                ? Flux.empty() : entregaParcialRepository.findAll();
+        if (entregasFlux == null) entregasFlux = Flux.empty();
+        Flux<DetallePedido> detalleFlux = detallePedidoRepository.findAll();
+        if (detalleFlux == null) detalleFlux = Flux.empty();
+        return Mono.zip(pedidoRepository.findAll().collectList(), ventaLibreRepository.findAll().collectList(),
+                entregasFlux.collectList(), detalleFlux.collectList())
                 .map(datos -> {
                     SimpleDateFormat formato = new SimpleDateFormat("yyyy-MM-dd");
                     formato.setTimeZone(LIMA);
                     Map<String, AcumuladoIngreso> acumulados = new TreeMap<>();
                     for (Pedido pedido : datos.getT1()) {
                         if (pedido.getEstado() != EstadoPedido.ENTREGADO || pedido.getEntregadoEn() == null
-                                || pedido.getRepartidorId() == null || pedido.getRepartidorId().isBlank()) continue;
+                                || pedido.getModalidadReparto() == ModalidadReparto.MULTIPLE) continue;
                         String fecha = formato.format(pedido.getEntregadoEn());
-                        AcumuladoIngreso fila = acumulados.computeIfAbsent(fecha + "|" + pedido.getRepartidorId(),
-                                clave -> new AcumuladoIngreso(fecha, pedido.getRepartidorId()));
+                        String responsable = pedido.getRepartidorId() == null || pedido.getRepartidorId().isBlank()
+                                ? "SIN_DESGLOSE" : pedido.getRepartidorId();
+                        AcumuladoIngreso fila = acumulados.computeIfAbsent(fecha + "|" + responsable,
+                                clave -> new AcumuladoIngreso(fecha, responsable));
                         fila.pedidosEntregados++;
                         if (pedido.getTotal() != null) fila.ingresosPedidos = fila.ingresosPedidos.add(pedido.getTotal());
                     }
+                    Map<String, List<DetallePedido>> detalles = datos.getT4().stream()
+                            .collect(Collectors.groupingBy(DetallePedido::getPedidoId));
+                    Map<String, List<EntregaParcial>> entregasPorPedido = datos.getT3().stream()
+                            .filter(entrega -> entrega.getEstado() == EstadoEntregaParcial.ENTREGADA && entrega.getEntregadoEn() != null)
+                            .collect(Collectors.groupingBy(EntregaParcial::getPedidoId));
+                    for (Pedido pedido : datos.getT1()) {
+                        if (pedido.getModalidadReparto() != ModalidadReparto.MULTIPLE) continue;
+                        List<EntregaParcial> partes = entregasPorPedido.getOrDefault(pedido.getId(), List.of());
+                        Map<String, DetallePedido> detallesProducto = new java.util.HashMap<>();
+                        java.util.Set<String> productosAmbiguos = new java.util.HashSet<>();
+                        for (DetallePedido detalle : detalles.getOrDefault(pedido.getId(), List.of())) {
+                            if (detalle.getProductoId() != null && detalle.getCantidad() > 0 && detalle.getSubtotal() != null) {
+                                // Duplicate product lines are ambiguous unless the historical detail is unique.
+                                if (!productosAmbiguos.contains(detalle.getProductoId())
+                                        && detallesProducto.putIfAbsent(detalle.getProductoId(), detalle) != null) {
+                                    detallesProducto.remove(detalle.getProductoId());
+                                    productosAmbiguos.add(detalle.getProductoId());
+                                }
+                            }
+                        }
+                        Map<String, Integer> cantidadesAcumuladas = new java.util.HashMap<>();
+                        Map<String, BigDecimal> montosAcumulados = new java.util.HashMap<>();
+                        List<IngresoParcial> ingresosPartes = new ArrayList<>();
+                        for (EntregaParcial entrega : partes.stream()
+                                .sorted(Comparator.comparing(EntregaParcial::getEntregadoEn)).toList()) {
+                            String responsable = entrega.getRepartidorId() == null || entrega.getRepartidorId().isBlank()
+                                    ? "SIN_DESGLOSE" : entrega.getRepartidorId();
+                            agregarEntregaParcial(acumulados, formato.format(entrega.getEntregadoEn()), responsable);
+                            if (entrega.getProductos() == null || entrega.getProductos().isEmpty()) {
+                                continue;
+                            }
+                            BigDecimal monto = BigDecimal.ZERO;
+                            boolean lineaVerificable = false;
+                            for (var linea : entrega.getProductos()) {
+                                DetallePedido detalle = detallesProducto.get(linea.getProductoId());
+                                if (detalle == null || linea.getCantidadEntregada() <= 0
+                                        || linea.getCantidadEntregada() > linea.getCantidadAsignada()) {
+                                    continue;
+                                }
+                                int acumulada = cantidadesAcumuladas.getOrDefault(linea.getProductoId(), 0)
+                                        + linea.getCantidadEntregada();
+                                if (acumulada > detalle.getCantidad()) {
+                                    continue;
+                                }
+                                cantidadesAcumuladas.put(linea.getProductoId(), acumulada);
+                                BigDecimal hastaAhora = detalle.getSubtotal().multiply(BigDecimal.valueOf(acumulada))
+                                        .divide(BigDecimal.valueOf(detalle.getCantidad()), 2, java.math.RoundingMode.HALF_UP);
+                                BigDecimal antes = montosAcumulados.getOrDefault(linea.getProductoId(), BigDecimal.ZERO);
+                                monto = monto.add(hastaAhora.subtract(antes));
+                                montosAcumulados.put(linea.getProductoId(), hastaAhora);
+                                lineaVerificable = true;
+                            }
+                            if (lineaVerificable && entrega.getEntregadoEn() != null) {
+                                ingresosPartes.add(new IngresoParcial(formato.format(entrega.getEntregadoEn()), responsable, monto));
+                            }
+                        }
+
+                        boolean pedidoCerrado = pedido.getEstado() == EstadoPedido.ENTREGADO;
+                        BigDecimal atribuible = ingresosPartes.stream().map(IngresoParcial::monto)
+                                .reduce(BigDecimal.ZERO, BigDecimal::add);
+                        // A closed order has an authoritative total. If attribution exceeds that total,
+                        // keep the historic amount intact under Sin desglose rather than double count.
+                        boolean conflictoTotal = pedidoCerrado && pedido.getTotal() != null
+                                && atribuible.compareTo(pedido.getTotal()) > 0;
+                        if (conflictoTotal) ingresosPartes.clear();
+                        for (IngresoParcial ingreso : ingresosPartes) {
+                            agregarMontoParcial(acumulados, ingreso.fecha(), ingreso.repartidorId(), ingreso.monto());
+                        }
+                        if (pedidoCerrado) {
+                            String fechaCierre = fechaCierre(pedido, partes, formato);
+                            if (fechaCierre != null) agregarIngreso(acumulados, fechaCierre, "SIN_DESGLOSE", BigDecimal.ZERO, 1);
+                            if (ingresosPartes.isEmpty()) {
+                                if (pedido.getTotal() != null) {
+                                    if (fechaCierre != null) {
+                                        agregarIngreso(acumulados, fechaCierre, "SIN_DESGLOSE", pedido.getTotal(), 0);
+                                    }
+                                }
+                            } else {
+                                BigDecimal restante = pedido.getTotal() == null ? BigDecimal.ZERO
+                                        : pedido.getTotal().subtract(atribuible).max(BigDecimal.ZERO);
+                                if (restante.signum() > 0) {
+                                    if (fechaCierre != null) agregarIngreso(acumulados, fechaCierre, "SIN_DESGLOSE", restante, 0);
+                                }
+                            }
+                        }
+                    }
                     for (VentaLibre venta : datos.getT2()) {
-                        if (!"CONFIRMADA".equalsIgnoreCase(venta.getEstado()) || venta.getCreadoEn() == null
-                                || venta.getRepartidorId() == null || venta.getRepartidorId().isBlank()) continue;
+                        if (!"CONFIRMADA".equalsIgnoreCase(venta.getEstado()) || venta.getCreadoEn() == null) continue;
                         String fecha = formato.format(venta.getCreadoEn());
-                        AcumuladoIngreso fila = acumulados.computeIfAbsent(fecha + "|" + venta.getRepartidorId(),
-                                clave -> new AcumuladoIngreso(fecha, venta.getRepartidorId()));
+                        String responsable = venta.getRepartidorId() == null || venta.getRepartidorId().isBlank()
+                                ? "SIN_DESGLOSE" : venta.getRepartidorId();
+                        AcumuladoIngreso fila = acumulados.computeIfAbsent(fecha + "|" + responsable,
+                                clave -> new AcumuladoIngreso(fecha, responsable));
                         fila.ventasLibres++;
                         if (venta.getTotal() != null) fila.ingresosVentasLibres = fila.ingresosVentasLibres.add(venta.getTotal());
                     }
@@ -90,6 +193,36 @@ public class ReporteService {
                 });
     }
 
+    private static void agregarIngreso(Map<String, AcumuladoIngreso> acumulados, String fecha, String responsable,
+                                       BigDecimal monto, long cantidad) {
+        AcumuladoIngreso fila = acumulados.computeIfAbsent(fecha + "|" + responsable,
+                clave -> new AcumuladoIngreso(fecha, responsable));
+        fila.pedidosEntregados += cantidad;
+        if (monto != null) fila.ingresosPedidos = fila.ingresosPedidos.add(monto);
+    }
+
+    private static void agregarMontoParcial(Map<String, AcumuladoIngreso> acumulados, String fecha,
+                                            String responsable, BigDecimal monto) {
+        AcumuladoIngreso fila = acumulados.computeIfAbsent(fecha + "|" + responsable,
+                clave -> new AcumuladoIngreso(fecha, responsable));
+        fila.ingresosPedidos = fila.ingresosPedidos.add(monto);
+    }
+
+    private static void agregarEntregaParcial(Map<String, AcumuladoIngreso> acumulados, String fecha, String responsable) {
+        AcumuladoIngreso fila = acumulados.computeIfAbsent(fecha + "|" + responsable,
+                clave -> new AcumuladoIngreso(fecha, responsable));
+        fila.entregasParciales++;
+    }
+
+    private static String fechaCierre(Pedido pedido, List<EntregaParcial> partes, SimpleDateFormat formato) {
+        if (pedido.getEntregadoEn() != null) return formato.format(pedido.getEntregadoEn());
+        Date ultimaEntrega = partes.stream().map(EntregaParcial::getEntregadoEn).filter(java.util.Objects::nonNull)
+                .max(Date::compareTo).orElse(pedido.getCreadoEn());
+        return ultimaEntrega == null ? null : formato.format(ultimaEntrega);
+    }
+
+    private record IngresoParcial(String fecha, String repartidorId, BigDecimal monto) { }
+
     private static final class AcumuladoIngreso {
         private final String fecha;
         private final String repartidorId;
@@ -97,10 +230,11 @@ public class ReporteService {
         private BigDecimal ingresosPedidos = BigDecimal.ZERO;
         private long ventasLibres;
         private BigDecimal ingresosVentasLibres = BigDecimal.ZERO;
+        private long entregasParciales;
         private AcumuladoIngreso(String fecha, String repartidorId) { this.fecha = fecha; this.repartidorId = repartidorId; }
         private ReporteDTO.IngresoDiarioRepartidorDTO toDto() {
             return new ReporteDTO.IngresoDiarioRepartidorDTO(fecha, repartidorId, pedidosEntregados,
-                    ingresosPedidos, ventasLibres, ingresosVentasLibres, ingresosPedidos.add(ingresosVentasLibres));
+                    ingresosPedidos, ventasLibres, ingresosVentasLibres, ingresosPedidos.add(ingresosVentasLibres), entregasParciales);
         }
     }
 

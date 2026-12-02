@@ -33,6 +33,19 @@ async function login(page: Page, email: string) {
   await expect(page).not.toHaveURL(/\/login$/);
 }
 
+async function expectNoHorizontalPageOverflow(page: Page) {
+  const widths = await page.evaluate(() => ({
+    viewport: window.innerWidth,
+    content: document.documentElement.scrollWidth,
+    offenders: [...document.body.querySelectorAll('*')]
+      .map(element => ({ element: element.tagName + '.' + String((element as HTMLElement).className).slice(0, 100), right: Math.round(element.getBoundingClientRect().right), width: Math.round(element.getBoundingClientRect().width) }))
+      .filter(item => item.right > window.innerWidth + 2 && item.width > 0)
+      .sort((a, b) => b.right - a.right)
+      .slice(0, 5),
+  }));
+  expect(widths.content, `Página desbordada: ${widths.content}px frente a ${widths.viewport}px; elementos: ${JSON.stringify(widths.offenders)}`).toBeLessThanOrEqual(widths.viewport);
+}
+
 async function signIn(request: APIRequestContext, email: string) {
   const response = await request.post(
     `${authOrigin}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-api-key`,
@@ -58,6 +71,7 @@ async function firestoreCollection(request: APIRequestContext, name: string) {
 }
 
 async function createFiftyBagOrder(page: Page) {
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/login');
   await page.getByLabel('Correo electrónico').fill(seed.users.clients[0].email);
   await page.getByLabel('Contraseña').fill(seed.testPassword);
@@ -74,6 +88,7 @@ async function createFiftyBagOrder(page: Page) {
   await page.getByRole('button', { name: 'EFECTIVO', exact: true }).click();
   await page.getByRole('button', { name: 'Confirmar pedido', exact: true }).click();
   await expect(page.getByText('Mis pedidos', { exact: true })).toBeVisible();
+  await expectNoHorizontalPageOverflow(page);
 }
 
 async function loadAdminOrder(request: APIRequestContext) {
@@ -81,26 +96,26 @@ async function loadAdminOrder(request: APIRequestContext) {
   let orders: any[] = [];
   for (let attempt = 0; attempt < 15; attempt += 1) {
     orders = await apiGet(request, '/pedidos', adminToken);
-    if (orders.length === 1 && orders[0].entregasParciales?.length === 4) break;
+    if (orders.length === 1 && orders[0].entregasParciales?.length === 2) break;
     await new Promise(resolve => setTimeout(resolve, 1000));
   }
   expect(orders).toHaveLength(1);
-  expect(orders[0].entregasParciales).toHaveLength(4);
+  expect(orders[0].entregasParciales).toHaveLength(2);
   return { order: orders[0], adminToken };
 }
 
-test('pedido único de 50 bolsas, 4 entregas y reporte de S/ 500', async ({ page, browser, request }) => {
+test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 500', async ({ page, browser, request }) => {
   await createFiftyBagOrder(page);
   const { order, adminToken } = await loadAdminOrder(request);
   const quantities = order.entregasParciales.map((delivery: any) => delivery.productos[0].cantidadAsignada).sort((a: number, b: number) => a - b);
-  expect(quantities).toEqual([10, 10, 15, 15]);
+  expect(quantities).toEqual([20, 30]);
   expect(order.total).toBe(500);
   expect(order.entregasParciales.reduce((sum: number, delivery: any) => sum + delivery.productos[0].cantidadAsignada, 0)).toBe(50);
 
   const ownerToken = await signIn(request, seed.users.clients[0].email);
   const ownerOrders = await apiGet(request, '/pedidos/mis-pedidos', ownerToken);
   expect(ownerOrders).toHaveLength(1);
-  expect(ownerOrders[0].entregasParciales).toHaveLength(4);
+  expect(ownerOrders[0].entregasParciales).toHaveLength(2);
   for (const delivery of order.entregasParciales) {
     const routeResponse = await request.get(`${apiOrigin}/rutas/entregas/${delivery.id}`, {
       headers: { authorization: `Bearer ${ownerToken}` },
@@ -116,10 +131,12 @@ test('pedido único de 50 bolsas, 4 entregas y reporte de S/ 500', async ({ page
     expect(delivery.vehiculoId).toBe(driver!.vehiculoId);
     expect(delivery.productos[0].cantidadAsignada).toBe(seed.vehicleQuantities[driverIndex]);
     const driverPage = await browser.newPage({ permissions: ['geolocation'], geolocation: { latitude: -13.1588, longitude: -74.2239 } });
+    await driverPage.setViewportSize({ width: 390, height: 844 });
     await login(driverPage, driver!.email);
+    await expectNoHorizontalPageOverflow(driverPage);
     await expect(driverPage.getByText('Bolsa E2E 5 kg', { exact: true })).toBeVisible();
     await expect(driverPage.getByText(new RegExp(`${delivery.productos[0].cantidadAsignada} unidades`))).toBeVisible();
-    await driverPage.getByRole('button', { name: 'Iniciar mi ruta' }).click();
+    expect(delivery.estado).toBe('EN_CAMINO');
     if (delivery === order.entregasParciales[0]) {
       await driverPage.getByRole('button', { name: 'Reportar incidencia' }).click();
       await driverPage.getByPlaceholder('Describe brevemente qué ocurrió').fill('Incidencia E2E de verificación de la dirección.');
@@ -127,6 +144,19 @@ test('pedido único de 50 bolsas, 4 entregas y reporte de S/ 500', async ({ page
     }
     await driverPage.getByRole('button', { name: 'Marcar llegada' }).click();
     await driverPage.getByRole('button', { name: 'Confirmar entrega' }).click();
+    await expect.poll(async () => {
+      const persisted = await apiGet(request, '/pedidos', adminToken);
+      return persisted[0].entregasParciales.find((part: any) => part.id === delivery.id)?.estado;
+    }).toBe('ENTREGADA');
+    const driverToken = await signIn(request, driver!.email);
+    const confirmarOtraVez = () => request.patch(
+      `${apiOrigin}/pedidos/${order.id}/entregas/${delivery.id}/confirmar`,
+      { headers: { authorization: `Bearer ${driverToken}` } },
+    );
+    const confirmacionesRepetidas = await Promise.all([confirmarOtraVez(), confirmarOtraVez()]);
+    for (const repeatedConfirm of confirmacionesRepetidas) {
+      expect(repeatedConfirm.ok(), await repeatedConfirm.text()).toBeTruthy();
+    }
     await driverPage.close();
   }
 
@@ -143,6 +173,10 @@ test('pedido único de 50 bolsas, 4 entregas y reporte de S/ 500', async ({ page
   expect(dailySales.reduce((sum: number, day: any) => sum + day.pedidos, 0)).toBe(1);
   expect(dailySales.reduce((sum: number, day: any) => sum + day.entregados, 0)).toBe(1);
   expect(dailySales.reduce((sum: number, day: any) => sum + day.ingresos, 0)).toBe(500);
+  const revenuesByDriver = await apiGet(request, '/reportes/ingresos-diarios-repartidor', adminToken);
+  expect(revenuesByDriver.reduce((sum: number, row: any) => sum + row.ingresosPedidos, 0)).toBe(500);
+  expect(revenuesByDriver.map((row: any) => row.ingresosPedidos).sort((a: number, b: number) => a - b)).toEqual([200, 300]);
+  expect(revenuesByDriver.reduce((sum: number, row: any) => sum + row.entregasParciales, 0)).toBe(2);
 
   for (let index = 0; index < seed.users.drivers.length; index += 1) {
     const vehicle = seed.users.drivers[index].vehiculoId;
@@ -154,8 +188,8 @@ test('pedido único de 50 bolsas, 4 entregas y reporte de S/ 500', async ({ page
 
   const reservations = (await firestoreCollection(request, 'reservasStock'))
     .filter((document: any) => document.fields.pedidoId?.stringValue === order.id);
-  expect(reservations).toHaveLength(4);
-  expect(new Set(reservations.map((reservation: any) => reservation.name)).size).toBe(4);
+  expect(reservations).toHaveLength(2);
+  expect(new Set(reservations.map((reservation: any) => reservation.name)).size).toBe(2);
   expect(reservations.every((reservation: any) => reservation.fields.estado.stringValue === 'ENTREGADA')).toBeTruthy();
   for (const delivery of finalOrder.entregasParciales) {
     const reservation = reservations.find((item: any) => item.name.endsWith(`/${delivery.reservaId}`));
@@ -168,7 +202,7 @@ test('pedido único de 50 bolsas, 4 entregas y reporte de S/ 500', async ({ page
   const deliveryIds = new Set(order.entregasParciales.map((delivery: any) => delivery.id));
   const deliveryMoves = vehicleMoves.filter((move: any) => move.fields.tipoMovimiento.stringValue === 'ENTREGA_PEDIDO'
     && [...deliveryIds].some(id => move.fields.operacionId.stringValue.startsWith(`${id}_entrega_`)));
-  expect(deliveryMoves).toHaveLength(4);
+  expect(deliveryMoves).toHaveLength(2);
   expect(deliveryMoves.reduce((sum: number, move: any) => sum + Number(move.fields.cantidad.integerValue), 0)).toBe(50);
   const plantStock = await apiGet(request, `/inventario/producto/${seed.product.id}`, adminToken);
   expect(plantStock.stockActual).toBe(50);
@@ -182,16 +216,22 @@ test('pedido único de 50 bolsas, 4 entregas y reporte de S/ 500', async ({ page
   expect((await incidenceResponse.json()).some((incidence: any) => incidence.pedidoId === order.id)).toBeTruthy();
 
   const adminPage = await browser.newPage();
+  await adminPage.setViewportSize({ width: 390, height: 844 });
   await login(adminPage, seed.users.admin.email);
+  await expectNoHorizontalPageOverflow(adminPage);
+  await adminPage.setViewportSize({ width: 1365, height: 900 });
+  await expectNoHorizontalPageOverflow(adminPage);
   await adminPage.getByRole('button', { name: 'Reportes' }).click();
   await expect(adminPage.getByText('Pedidos totales', { exact: true })).toBeVisible();
   await expect(adminPage.getByText('S/. 500.00', { exact: true }).first()).toBeVisible();
   await adminPage.close();
 
   const supervisorPage = await browser.newPage();
+  await supervisorPage.setViewportSize({ width: 390, height: 844 });
   await login(supervisorPage, seed.users.supervisor.email);
+  await expectNoHorizontalPageOverflow(supervisorPage);
   await expect(supervisorPage.getByText('Bandeja de Despacho y Supervisión')).toBeVisible();
-  await expect(supervisorPage.getByText(/Reparto compartido · 4 motos/)).toBeVisible();
+  await expect(supervisorPage.getByText(/Reparto compartido · 2 motos/)).toBeVisible();
   await supervisorPage.close();
 });
 
@@ -214,7 +254,7 @@ test('entrega fallida e incidencia desde el repartidor; pérdida confirmada y au
   expect(client2Orders).toHaveLength(0);
 
   await login(page, failedDriver.email);
-  await page.getByRole('button', { name: 'Iniciar mi ruta' }).click();
+  expect(failedDelivery.estado).toBe('EN_CAMINO');
 
   const otherDriverToken = await signIn(request, otherDriver.email);
   const unauthorizedConfirm = await request.patch(
@@ -266,4 +306,65 @@ test('entrega fallida e incidencia desde el repartidor; pérdida confirmada y au
   expect(reserve.ok()).toBeTruthy();
   expect((await reserve.json()).fields.estado.stringValue).toBe('PERDIDA');
   await adminPage.close();
+});
+
+test('una entrega ocupada queda en cola y sale automáticamente al liberar esa moto', async ({ page, request }) => {
+  await createFiftyBagOrder(page);
+  const { order, adminToken } = await loadAdminOrder(request);
+  const current = order.entregasParciales[0];
+  const driver = seed.users.drivers.find(candidate => candidate.repartidorId === current.repartidorId)!;
+  await apiGet(request, `/vehiculos/${current.vehiculoId}/stock`, adminToken);
+  const load = await request.post(`${apiOrigin}/vehiculos/${current.vehiculoId}/stock/carga`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+    data: {
+      operacionId: 'e2e-cola-stock-moto-01',
+      productos: [{ productoId: seed.product.id, cantidad: 10 }],
+      motivo: 'Stock adicional para verificar la cola local',
+    },
+  });
+  expect(load.ok(), await load.text()).toBeTruthy();
+
+  const clientToken = await signIn(request, seed.users.clients[1].email);
+  const queuedResponse = await request.post(`${apiOrigin}/pedidos`, {
+    headers: { authorization: `Bearer ${clientToken}` },
+    data: {
+      direccionEntrega: 'Bodega E2E Dos, Ayacucho',
+      ubicacionEntrega: { latitud: -13.1640, longitud: -74.2180 },
+      metodoPago: 'EFECTIVO',
+      productos: [{ productoId: seed.product.id, cantidad: 10 }],
+    },
+  });
+  expect(queuedResponse.ok(), await queuedResponse.text()).toBeTruthy();
+  const queuedOrder = await queuedResponse.json();
+  const queuedDelivery = queuedOrder.entregasParciales?.find((part: any) => part.repartidorId === current.repartidorId);
+  const assignmentDiagnostic = await apiGet(request, `/pedidos/${queuedOrder.id}/asignacion`, adminToken);
+  expect(queuedDelivery?.estado, JSON.stringify({ queuedOrder, assignmentDiagnostic })).toBe('ASIGNADA');
+
+  const driverToken = await signIn(request, driver.email);
+  const firstConfirm = await request.patch(
+    `${apiOrigin}/pedidos/${order.id}/entregas/${current.id}/confirmar`,
+    { headers: { authorization: `Bearer ${driverToken}` } },
+  );
+  expect(firstConfirm.ok(), await firstConfirm.text()).toBeTruthy();
+  await expect.poll(async () => {
+    const pedidos = await apiGet(request, '/pedidos', adminToken);
+    const actualizada = pedidos.find((pedido: any) => pedido.id === queuedOrder.id);
+    return actualizada?.entregasParciales?.find((part: any) => part.id === queuedDelivery.id)?.estado;
+  }).toBe('EN_CAMINO');
+});
+
+test('formularios de contraseña y vistas públicas responden en móvil y escritorio', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/registro');
+  await expect(page.getByLabel('Contraseña')).toBeVisible();
+  await expect(page.getByRole('button', { name: /generar contraseña|sugerir contraseña/i })).toHaveCount(0);
+  await expectNoHorizontalPageOverflow(page);
+  await page.setViewportSize({ width: 1365, height: 900 });
+  await expectNoHorizontalPageOverflow(page);
+
+  await page.goto('/login');
+  await expect(page.getByLabel('Correo electrónico')).toBeVisible();
+  await expect(page.getByLabel('Contraseña')).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectNoHorizontalPageOverflow(page);
 });

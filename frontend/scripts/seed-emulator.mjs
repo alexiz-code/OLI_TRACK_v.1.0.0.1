@@ -116,7 +116,7 @@ const supervisor = await createUser(adminToken, {
   name: 'Supervisor E2E', email: 'supervisor@olitrack.test', role: 'SUPERVISOR',
 });
 const driverUsers = [];
-for (let index = 1; index <= 4; index += 1) {
+for (let index = 1; index <= 2; index += 1) {
   driverUsers.push(await createUser(adminToken, {
     name: `Repartidor E2E ${index}`,
     email: `driver${index}@olitrack.test`,
@@ -171,14 +171,14 @@ const product = await api('/productos', {
     precioUnitario: 10,
     unidadMedida: 'bolsa',
     pesoUnitarioKg: 0.25,
-    // 50 units remain at the plant after loading 15/15/10/10 on the vehicles,
+    // 50 units remain at the plant after loading 20/30 on the vehicles,
     // so the client catalog also shows the product available.
     stockInicial: 100,
   },
 });
 
 for (let index = 0; index < drivers.length; index += 1) {
-  const quantity = [15, 15, 10, 10][index];
+  const quantity = [20, 30][index];
   await api(`/vehiculos/${drivers[index].vehiculoId}/stock/carga`, {
     method: 'POST', token: adminToken,
     body: {
@@ -199,11 +199,11 @@ const seed = {
     drivers,
   },
   product: { id: product.id, name: product.nombre, unitPrice: 10, weightKg: 0.25 },
-  vehicleQuantities: [15, 15, 10, 10],
+  vehicleQuantities: [20, 30],
   expected: { requested: 50, assigned: 50, delivered: 50, grossRevenue: 500 },
 };
 const output = join(tmpdir(), 'olitrack-test-seed.json');
 await writeFile(output, JSON.stringify(seed, null, 2), { mode: 0o600 });
 console.log(`Emulator restablecido y preparado para ${projectId}. Fixture de prueba escrito en ${output}.`);
-console.log('Roles: 1 administrador, 1 supervisor, 2 clientes, 4 repartidores; vehículos 15/15/10/10; total producto en motos 50.');
+console.log('Roles: 1 administrador, 1 supervisor, 2 clientes, 2 repartidores; vehículos 20/30; total producto en motos 50.');
 console.log('Peso sintético: 0.25 kg/bolsa. Precio: S/ 10.00/bolsa. Ingreso esperado para 50: S/ 500.00.');

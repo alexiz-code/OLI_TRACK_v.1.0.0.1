@@ -6,6 +6,9 @@ import com.example.backend.model.Repartidor;
 import com.example.backend.model.Pedido;
 import com.example.backend.model.EstadoPedido;
 import com.example.backend.model.HistorialEstado;
+import com.example.backend.model.EntregaParcial;
+import com.example.backend.model.EstadoEntregaParcial;
+import com.example.backend.model.HistorialEntregaParcial;
 import com.example.backend.model.Ubicacion;
 import com.example.backend.util.GpsElegibilidad;
 import com.example.backend.util.Colecciones;
@@ -193,7 +196,14 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             Repartidor driver = driverSnapshot.exists() ? driverSnapshot.toObject(Repartidor.class) : null;
             if (driver == null || !driver.isActivo()
                     || !GpsElegibilidad.ubicacionReciente(driver.getUbicacionActual(), gpsMaxAgeMinutes)) return null;
+            String assignedVehicleId = driver.getVehiculoId();
+            if (assignedVehicleId == null || assignedVehicleId.isBlank()) return null;
+            DocumentReference assignedVehicleRef = firestore.collection(Colecciones.VEHICULOS).document(assignedVehicleId);
+            DocumentSnapshot assignedVehicleSnapshot = transaction.get(assignedVehicleRef).get();
+            if (!vehicleAllowsDelivery(assignedVehicleSnapshot, repartidorId)) return null;
             QuerySnapshot snapshot = transaction.get(firestore.collection(Colecciones.PEDIDOS)
+                    .whereEqualTo("repartidorId", repartidorId)).get();
+            QuerySnapshot entregasSnapshot = transaction.get(firestore.collection(Colecciones.ENTREGAS_PARCIALES)
                     .whereEqualTo("repartidorId", repartidorId)).get();
             java.util.List<com.google.cloud.firestore.QueryDocumentSnapshot> active = snapshot.getDocuments().stream()
                     .filter(d -> !EstadoPedido.ENTREGADO.name().equals(d.getString("estado"))
@@ -206,13 +216,66 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                             .thenComparing(DocumentSnapshot::getId))
                     .toList();
             if (active.stream().anyMatch(d -> EstadoPedido.EN_CAMINO.name().equals(d.getString("estado")))) return null;
-            if (active.isEmpty()) return null;
-            DocumentSnapshot next = active.get(0);
+            if (entregasSnapshot.getDocuments().stream()
+                    .anyMatch(d -> EstadoEntregaParcial.EN_CAMINO.name().equals(d.getString("estado")))) return null;
+            DocumentSnapshot partialNext = entregasSnapshot.getDocuments().stream()
+                    .filter(d -> EstadoEntregaParcial.ASIGNADA.name().equals(d.getString("estado"))
+                            || EstadoEntregaParcial.PREPARADA.name().equals(d.getString("estado")))
+                    .min(java.util.Comparator.comparing((DocumentSnapshot d) -> d.getDate("asignadoEn"),
+                                    java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                            .thenComparing(DocumentSnapshot::getId)).orElse(null);
+            DocumentSnapshot orderNext = active.stream()
+                    .filter(d -> EstadoPedido.CONFIRMADO.name().equals(d.getString("estado"))
+                            || EstadoPedido.EN_PREPARACION.name().equals(d.getString("estado")))
+                    .findFirst().orElse(null);
+            boolean startPartial = partialNext != null && (orderNext == null
+                    || fechaAnteriorOIgual(partialNext.getDate("asignadoEn"), orderNext.getDate("asignadoEn")));
+            if (startPartial) {
+                EntregaParcial entrega = partialNext.toObject(EntregaParcial.class);
+                if (entrega == null) return null;
+                DocumentReference pedidoRef = firestore.collection(Colecciones.PEDIDOS).document(entrega.getPedidoId());
+                DocumentSnapshot pedidoSnapshot = transaction.get(pedidoRef).get();
+                if (!pedidoSnapshot.exists() || !pedidoStillActive(pedidoSnapshot)
+                        || !assignedVehicleId.equals(entrega.getVehiculoId())
+                        || !repartidorId.equals(entrega.getRepartidorId())) return null;
+                DocumentReference vehicleRef = assignedVehicleRef;
+                DocumentSnapshot vehicleSnapshot = assignedVehicleSnapshot;
+                if (!vehicleAllowsDelivery(vehicleSnapshot, repartidorId)) return null;
+                java.util.Date now = new java.util.Date();
+                entrega.setEstado(EstadoEntregaParcial.EN_CAMINO);
+                entrega.setInicioOperativoEn(now);
+                java.util.List<HistorialEntregaParcial> entregaHistory = entrega.getHistorialEstados() == null
+                        ? new java.util.ArrayList<>() : new java.util.ArrayList<>(entrega.getHistorialEstados());
+                entregaHistory.add(new HistorialEntregaParcial(EstadoEntregaParcial.EN_CAMINO, now, "SISTEMA",
+                        "Entrega iniciada automáticamente al quedar libre la moto."));
+                entrega.setHistorialEstados(entregaHistory);
+                transaction.set(partialNext.getReference(), entrega);
+                Pedido parent = pedidoSnapshot.toObject(Pedido.class);
+                if (parent != null && parent.getEstado() != EstadoPedido.EN_CAMINO) {
+                    java.util.List<HistorialEstado> parentHistory = parent.getHistorialEstados() == null
+                            ? new java.util.ArrayList<>() : new java.util.ArrayList<>(parent.getHistorialEstados());
+                    parentHistory.add(new HistorialEstado(EstadoPedido.EN_CAMINO, now, "SISTEMA",
+                            "Una entrega parcial en cola salió automáticamente."));
+                    transaction.update(pedidoRef, "estado", EstadoPedido.EN_CAMINO.name(), "historialEstados", parentHistory);
+                }
+                transaction.update(collection().document(repartidorId), "entregaActivaId", entrega.getId(),
+                        "estado", EstadoRepartidor.EN_RUTA.name());
+                String vehicleState = estadoVehiculo(vehicleSnapshot);
+                if ("DISPONIBLE".equals(EstadoOperativoVehiculo.normalizar(vehicleState))) {
+                    transaction.update(vehicleRef, "estadoOperativo", "EN_REPARTO", "actualizadoEn", now);
+                }
+                return null;
+            }
+            if (orderNext == null) return null;
+            DocumentSnapshot next = orderNext;
             String state = next.getString("estado");
             if (!EstadoPedido.CONFIRMADO.name().equals(state)
                     && !EstadoPedido.EN_PREPARACION.name().equals(state)) return null;
 
             Pedido pedido = next.toObject(Pedido.class);
+            if (pedido == null || !pedidoStillActive(next)
+                    || !repartidorId.equals(pedido.getRepartidorId())
+                    || !vehicleAllowsDelivery(assignedVehicleSnapshot, repartidorId)) return null;
             java.util.List<HistorialEstado> history = pedido == null || pedido.getHistorialEstados() == null
                     ? new java.util.ArrayList<>() : new java.util.ArrayList<>(pedido.getHistorialEstados());
             java.util.Date now = new java.util.Date();
@@ -223,8 +286,31 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             history.add(new HistorialEstado(EstadoPedido.EN_CAMINO, now, "SISTEMA",
                     "Flujo de reparto iniciado automáticamente; la ubicación GPS corresponde al último reporte recibido."));
             transaction.update(next.getReference(), "estado", EstadoPedido.EN_CAMINO.name(), "historialEstados", history);
+            transaction.update(collection().document(repartidorId), "entregaActivaId", pedido.getId(),
+                    "estado", EstadoRepartidor.EN_RUTA.name());
+            if ("DISPONIBLE".equals(EstadoOperativoVehiculo.normalizar(estadoVehiculo(assignedVehicleSnapshot)))) {
+                transaction.update(assignedVehicleRef, "estadoOperativo", "EN_REPARTO", "actualizadoEn", now);
+            }
             return null;
         })).then();
+    }
+
+    private boolean vehicleAllowsDelivery(DocumentSnapshot vehicle, String repartidorId) {
+        if (vehicle == null || !vehicle.exists() || !Boolean.TRUE.equals(vehicle.getBoolean("activo"))) return false;
+        String assignedDriver = vehicle.getString("repartidorId");
+        return repartidorId.equals(assignedDriver)
+                && EstadoOperativoVehiculo.permiteAsignacion(estadoVehiculo(vehicle));
+    }
+
+    private boolean pedidoStillActive(DocumentSnapshot pedido) {
+        String estado = pedido.getString("estado");
+        return estado != null && !EstadoPedido.ENTREGADO.name().equals(estado)
+                && !EstadoPedido.CANCELADO.name().equals(estado);
+    }
+
+    private boolean fechaAnteriorOIgual(java.util.Date primera, java.util.Date segunda) {
+        if (primera == null) return segunda == null;
+        return segunda == null || !primera.after(segunda);
     }
 
     /** Sincroniza el estado de ruta sin sobrescribir mantenimiento, inactividad o bloqueo. */

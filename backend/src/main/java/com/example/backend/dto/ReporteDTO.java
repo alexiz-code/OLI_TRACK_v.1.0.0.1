@@ -68,5 +68,6 @@ public class ReporteDTO {
         private long ventasLibres;
         private BigDecimal ingresosVentasLibres;
         private BigDecimal ingresosTotales;
+        private long entregasParciales;
     }
 }
