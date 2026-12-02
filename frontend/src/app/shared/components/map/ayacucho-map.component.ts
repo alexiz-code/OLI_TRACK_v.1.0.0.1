@@ -725,7 +725,7 @@ private async initMap(): Promise<void> {
     );
     const tasks: Array<{ pedido: typeof pedidosIndividuales[number]; key: string; partialId?: string; origin?: { latitud: number; longitud: number } }> = [];
     for (const { pedido, entrega } of entregasParciales) {
-      if (entrega.ubicacionRepartidor) tasks.push({ pedido, key: `entrega:${entrega.id}`, partialId: entrega.id, origin: entrega.ubicacionRepartidor });
+      tasks.push({ pedido, key: `entrega:${entrega.id}`, partialId: entrega.id, origin: entrega.ubicacionRepartidor });
     }
     const todosLosPedidosActivos = pedidosIndividuales;
     const gruposPorRepartidor = new Map<string, typeof todosLosPedidosActivos>();
@@ -781,7 +781,11 @@ private async initMap(): Promise<void> {
         state.generacion++;
         state.ruta = null;
         state.pendiente = false;
-        state.error = 'Ruta vial no disponible: faltan coordenadas GPS válidas.';
+        state.error = !origen
+          ? 'Ruta no disponible: falta una ubicación GPS reciente del repartidor.'
+          : !destino
+            ? 'Ruta no disponible: el pedido no tiene ubicación de entrega.'
+            : 'Ruta vial no disponible: las coordenadas GPS no son válidas.';
         continue;
       }
 
@@ -868,7 +872,7 @@ private async initMap(): Promise<void> {
             return;
           }
           state.ruta = null;
-          state.error = 'Ruta vial no disponible. Revisa la cobertura vial y la conexión.';
+          state.error = this.mensajeError(error);
         })
         .finally(() => {
           this.solicitudesRutaActiva = Math.max(0, this.solicitudesRutaActiva - 1);
@@ -1158,6 +1162,12 @@ private async initMap(): Promise<void> {
   }
 
   private mensajeError(error: unknown): string {
+    if (error instanceof HttpErrorResponse) {
+      const detalle = error.error?.message ?? error.error?.mensaje;
+      if (typeof detalle === 'string' && /gps|ubicaci[oó]n/i.test(detalle)) {
+        return 'Ruta no disponible: falta una ubicación GPS reciente del repartidor.';
+      }
+    }
     if (error instanceof HttpErrorResponse && [404, 502, 504].includes(error.status)) {
       return 'Ruta vial no disponible. El destino podría estar fuera de la cobertura vial.';
     }

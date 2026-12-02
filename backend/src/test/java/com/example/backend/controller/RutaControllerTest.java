@@ -7,7 +7,10 @@ import com.example.backend.model.Pedido;
 import com.example.backend.model.Repartidor;
 import com.example.backend.model.Rol;
 import com.example.backend.model.Ubicacion;
+import com.example.backend.model.EntregaParcial;
+import com.example.backend.model.EstadoEntregaParcial;
 import com.example.backend.repository.ClienteRepository;
+import com.example.backend.repository.EntregaParcialRepository;
 import com.example.backend.repository.PedidoRepository;
 import com.example.backend.repository.RepartidorRepository;
 import com.example.backend.security.UsuarioAutenticado;
@@ -18,6 +21,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
+import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -38,12 +42,14 @@ class RutaControllerTest {
     private final RepartidorRepository repartidorRepository = mock(RepartidorRepository.class);
 
     private RutaController controller;
+    private final EntregaParcialRepository entregaParcialRepository = mock(EntregaParcialRepository.class);
 
     @BeforeEach
     void setUp() {
         controller = new RutaController(
                 osrmService, pedidoRepository, clienteRepository, repartidorRepository
         );
+        ReflectionTestUtils.setField(controller, "entregaParcialRepository", entregaParcialRepository);
     }
 
     @Test
@@ -115,6 +121,51 @@ class RutaControllerTest {
                 .verifyComplete();
     }
 
+    @Test
+    void deniegaAlRepartidorLaRutaDeUnaEntregaParcialAjena() {
+        EntregaParcial entrega = new EntregaParcial();
+        entrega.setId("entrega-ajena");
+        entrega.setPedidoId("pedido-1");
+        entrega.setRepartidorId("repartidor-otro");
+        entrega.setEstado(EstadoEntregaParcial.EN_CAMINO);
+        when(entregaParcialRepository.findById("entrega-ajena")).thenReturn(Mono.just(entrega));
+        when(pedidoRepository.findById("pedido-1")).thenReturn(Mono.just(pedidoAsignado("repartidor-otro")));
+        when(repartidorRepository.findByUsuarioId("usuario-repartidor"))
+                .thenReturn(Mono.just(repartidor("repartidor-1", "usuario-repartidor")));
+
+        StepVerifier.create(controller.calcularRutaEntregaParcial("entrega-ajena")
+                        .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
+                                authentication("usuario-repartidor", Rol.REPARTIDOR))))
+                .expectErrorMatches(error -> error instanceof ApiException exception
+                        && exception.getStatus() == HttpStatus.FORBIDDEN)
+                .verify();
+
+        verify(repartidorRepository, never()).findById(any());
+        verify(osrmService, never()).calcularRuta(any(), any());
+    }
+
+    @Test
+    void permiteAlRepartidorConsultarLaRutaDeSuEntregaParcialConGpsActual() {
+        EntregaParcial entrega = new EntregaParcial();
+        entrega.setId("entrega-propia");
+        entrega.setPedidoId("pedido-1");
+        entrega.setRepartidorId("repartidor-1");
+        entrega.setEstado(EstadoEntregaParcial.EN_CAMINO);
+        Repartidor repartidor = repartidor("repartidor-1", "usuario-repartidor");
+        when(entregaParcialRepository.findById("entrega-propia")).thenReturn(Mono.just(entrega));
+        when(pedidoRepository.findById("pedido-1")).thenReturn(Mono.just(pedidoAsignado("repartidor-1")));
+        when(repartidorRepository.findByUsuarioId("usuario-repartidor")).thenReturn(Mono.just(repartidor));
+        when(repartidorRepository.findById("repartidor-1")).thenReturn(Mono.just(repartidor));
+        when(osrmService.calcularRuta(any(), any())).thenReturn(Mono.just(
+                new RutaDTO("OK", 2.5, 8.0, List.of(), "repartidor-1")));
+
+        StepVerifier.create(controller.calcularRutaEntregaParcial("entrega-propia")
+                        .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
+                                authentication("usuario-repartidor", Rol.REPARTIDOR))))
+                .assertNext(ruta -> assertEquals("repartidor-1", ruta.repartidorId()))
+                .verifyComplete();
+    }
+
     private static Pedido pedidoAsignado(String repartidorId) {
         Pedido pedido = new Pedido();
         pedido.setId("pedido-1");
@@ -130,7 +181,7 @@ class RutaControllerTest {
         repartidor.setId(id);
         repartidor.setUsuarioId(usuarioId);
         repartidor.setActivo(true);
-        repartidor.setUbicacionActual(new Ubicacion(-13.16, -74.22, null));
+        repartidor.setUbicacionActual(new Ubicacion(-13.16, -74.22));
         return repartidor;
     }
 

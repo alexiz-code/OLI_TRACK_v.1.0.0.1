@@ -167,12 +167,14 @@ public class RutaController {
                     "El repartidor asignado no está activo."
             ));
         }
-        if (repartidor.getUbicacionActual() == null || pedido.getUbicacionEntrega() == null) {
+        if (!com.example.backend.util.GpsElegibilidad.ubicacionReciente(repartidor.getUbicacionActual(), 10)) {
             return Mono.error(new ApiException(
                     HttpStatus.NOT_FOUND,
-                    "Falta la ubicación GPS del repartidor o la ubicación de entrega."
+                    "La ubicación GPS del repartidor no está disponible o está desactualizada."
             ));
         }
+        if (pedido.getUbicacionEntrega() == null) return Mono.error(new ApiException(
+                HttpStatus.NOT_FOUND, "Falta la ubicación de entrega."));
         UbicacionDTO origen = new UbicacionDTO(
                 repartidor.getUbicacionActual().getLatitud(),
                 repartidor.getUbicacionActual().getLongitud()

@@ -66,6 +66,8 @@ export interface EntregaParcial {
   historialEstados?: HistorialEntregaParcial[];
   operacionId: string;
   reservaEstado?: string;
+  montoACobrar?: number;
+  estadoCobro?: 'PAGADO' | 'POR_COBRAR' | 'POR_VERIFICAR';
   resoluciones?: ResolucionEntregaParcial[];
 }
 

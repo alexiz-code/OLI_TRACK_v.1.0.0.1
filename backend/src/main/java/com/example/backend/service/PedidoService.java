@@ -486,9 +486,9 @@ public class PedidoService {
                                     Flux.fromIterable(entregas).flatMap(entrega -> pedidoRepository.findById(entrega.getPedidoId())))
                             .distinct(Pedido::getId)
                             .flatMap(pedido -> enriquecer(pedido).map(response -> {
-                                List<PedidoDTO.EntregaParcialResponse> propias = entregas.stream()
-                                        .filter(entrega -> pedido.getId().equals(entrega.getPedidoId()))
-                                        .map(mapper::toDTO).toList();
+                                List<PedidoDTO.EntregaParcialResponse> propias = response.getEntregasParciales() == null
+                                        ? List.of() : response.getEntregasParciales().stream()
+                                        .filter(entrega -> repartidorId.equals(entrega.getRepartidorId())).toList();
                                 if (!propias.isEmpty()) {
                                     response.setEntregasParciales(propias);
                                     response.setRepartidorId(repartidorId);
@@ -547,8 +547,102 @@ public class PedidoService {
                                                 return entrega;
                                             }).defaultIfEmpty(entrega))
                                     .collectList())
-                            .map(entregasConGps -> { response.setEntregasParciales(entregasConGps); return response; });
+                            .map(entregasConGps -> {
+                                aplicarCobrosEntregas(pedido, detalle, entregasConGps);
+                                response.setEntregasParciales(entregasConGps);
+                                return response;
+                            });
                 });
+    }
+
+    private void aplicarCobrosEntregas(Pedido pedido, List<DetallePedidoDTO> detalle,
+                                       List<PedidoDTO.EntregaParcialResponse> entregas) {
+        boolean pagado = pedido.getMetodoPago() != MetodoPago.EFECTIVO
+                && (StringUtils.hasText(pedido.getEvidenciaUrl()) || StringUtils.hasText(pedido.getEvidenciaStoragePath()));
+        if (pagado) {
+            entregas.forEach(entrega -> entrega.setEstadoCobro("PAGADO"));
+            return;
+        }
+        if (pedido.getMetodoPago() != MetodoPago.EFECTIVO || pedido.getTotal() == null || pedido.getTotal().signum() < 0) {
+            marcarCobrosPorVerificar(entregas);
+            return;
+        }
+
+        Map<String, DetallePedidoDTO> porProducto = new HashMap<>();
+        for (DetallePedidoDTO linea : detalle) {
+            if (linea.getProductoId() == null || porProducto.putIfAbsent(linea.getProductoId(), linea) != null) {
+                marcarCobrosPorVerificar(entregas);
+                return;
+            }
+        }
+        Map<String, BigDecimal> basePorEntrega = new LinkedHashMap<>();
+        Map<String, Integer> cantidadAsignadaPorProducto = new HashMap<>();
+        BigDecimal baseAsignadaTotal = BigDecimal.ZERO;
+        for (PedidoDTO.EntregaParcialResponse entrega : entregas) {
+            if (entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.CANCELADA
+                    || entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.RESUELTA) continue;
+            BigDecimal baseEntrega = BigDecimal.ZERO;
+            for (PedidoDTO.LineaEntregaParcialResponse linea : entrega.getProductos()) {
+                DetallePedidoDTO guardado = porProducto.get(linea.getProductoId());
+                if (guardado == null || guardado.getCantidad() == null || guardado.getCantidad() <= 0
+                        || linea.getCantidadAsignada() == null || linea.getCantidadAsignada() <= 0
+                        || linea.getCantidadAsignada() > guardado.getCantidad()) {
+                    marcarCobrosPorVerificar(entregas);
+                    return;
+                }
+                int acumulada = cantidadAsignadaPorProducto.getOrDefault(linea.getProductoId(), 0)
+                        + linea.getCantidadAsignada();
+                if (acumulada > guardado.getCantidad()) {
+                    marcarCobrosPorVerificar(entregas);
+                    return;
+                }
+                cantidadAsignadaPorProducto.put(linea.getProductoId(), acumulada);
+                BigDecimal subtotal = guardado.getSubtotal();
+                if (subtotal == null && guardado.getPrecioUnitario() != null) {
+                    subtotal = guardado.getPrecioUnitario().multiply(BigDecimal.valueOf(guardado.getCantidad()));
+                }
+                if (subtotal == null || subtotal.signum() < 0) {
+                    marcarCobrosPorVerificar(entregas);
+                    return;
+                }
+                BigDecimal parte = subtotal.multiply(BigDecimal.valueOf(linea.getCantidadAsignada()))
+                        .divide(BigDecimal.valueOf(guardado.getCantidad()), 8, java.math.RoundingMode.HALF_UP);
+                baseEntrega = baseEntrega.add(parte);
+            }
+            basePorEntrega.put(entrega.getId(), baseEntrega);
+            baseAsignadaTotal = baseAsignadaTotal.add(baseEntrega);
+        }
+        if (baseAsignadaTotal.signum() <= 0 || basePorEntrega.isEmpty()) {
+            marcarCobrosPorVerificar(entregas);
+            return;
+        }
+
+        BigDecimal acumulado = BigDecimal.ZERO;
+        List<String> ids = new ArrayList<>(basePorEntrega.keySet());
+        for (int i = 0; i < ids.size(); i++) {
+            String entregaId = ids.get(i);
+            BigDecimal importe = i == ids.size() - 1
+                    ? pedido.getTotal().subtract(acumulado)
+                    : pedido.getTotal().multiply(basePorEntrega.get(entregaId))
+                            .divide(baseAsignadaTotal, 2, java.math.RoundingMode.DOWN);
+            acumulado = acumulado.add(importe);
+            for (PedidoDTO.EntregaParcialResponse entrega : entregas) {
+                if (entregaId.equals(entrega.getId())) {
+                    entrega.setMontoACobrar(importe);
+                    entrega.setEstadoCobro(entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.ENTREGADA
+                            ? "PAGADO" : "POR_COBRAR");
+                    break;
+                }
+            }
+        }
+        entregas.stream().filter(entrega -> !basePorEntrega.containsKey(entrega.getId()))
+                .forEach(entrega -> entrega.setEstadoCobro(entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.ENTREGADA
+                        ? "PAGADO" : "POR_VERIFICAR"));
+    }
+
+    private void marcarCobrosPorVerificar(List<PedidoDTO.EntregaParcialResponse> entregas) {
+        entregas.forEach(entrega -> entrega.setEstadoCobro(entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.ENTREGADA
+                ? "PAGADO" : "POR_VERIFICAR"));
     }
 
     public Mono<PedidoDTO.AlertasResponse> alertas() {

@@ -12,6 +12,8 @@ type Seed = {
     drivers: { userId: string; repartidorId: string; vehiculoId: string; email: string }[];
   };
   product: { id: string; unitPrice: number; weightKg: number };
+  cashSplitProduct: { id: string; name: string; unitPrice: number; weightKg: number };
+  cashSplitQuantities: number[];
   vehicleQuantities: number[];
 };
 
@@ -175,7 +177,8 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
   expect(dailySales.reduce((sum: number, day: any) => sum + day.ingresos, 0)).toBe(500);
   const revenuesByDriver = await apiGet(request, '/reportes/ingresos-diarios-repartidor', adminToken);
   expect(revenuesByDriver.reduce((sum: number, row: any) => sum + row.ingresosPedidos, 0)).toBe(500);
-  expect(revenuesByDriver.map((row: any) => row.ingresosPedidos).sort((a: number, b: number) => a - b)).toEqual([200, 300]);
+  expect(revenuesByDriver.map((row: any) => row.ingresosPedidos).filter((amount: number) => amount > 0)
+    .sort((a: number, b: number) => a - b)).toEqual([200, 300]);
   expect(revenuesByDriver.reduce((sum: number, row: any) => sum + row.entregasParciales, 0)).toBe(2);
 
   for (let index = 0; index < seed.users.drivers.length; index += 1) {
@@ -233,6 +236,72 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
   await expect(supervisorPage.getByText('Bandeja de Despacho y Supervisión')).toBeVisible();
   await expect(supervisorPage.getByText(/Reparto compartido · 2 motos/)).toBeVisible();
   await supervisorPage.close();
+});
+
+test('pedido en efectivo 21 unidades muestra GPS y cobro de cada moto, sin acceso a la ruta ajena', async ({ page, browser, request }) => {
+  const clientToken = await signIn(request, seed.users.clients[0].email);
+  const created = await request.post(`${apiOrigin}/pedidos`, {
+    headers: { authorization: `Bearer ${clientToken}` },
+    data: {
+      direccionEntrega: 'Bodega E2E Uno, Ayacucho',
+      ubicacionEntrega: { latitud: -13.1588, longitud: -74.2239 },
+      metodoPago: 'EFECTIVO',
+      productos: [{ productoId: seed.cashSplitProduct.id, cantidad: 21 }],
+    },
+  });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const adminToken = await signIn(request, seed.users.admin.email);
+  let orders: any[] = [];
+  for (let attempt = 0; attempt < 15; attempt += 1) {
+    orders = await apiGet(request, '/pedidos', adminToken);
+    if (orders.length === 1 && orders[0].entregasParciales?.length === 2) break;
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  expect(orders).toHaveLength(1);
+  const order = orders[0];
+  expect(order.total).toBe(31.50);
+  expect(order.entregasParciales.map((part: any) => part.productos[0].cantidadAsignada).sort((a: number, b: number) => a - b))
+    .toEqual([10, 11]);
+
+  const amounts: number[] = [];
+  for (const delivery of order.entregasParciales) {
+    const driver = seed.users.drivers.find(candidate => candidate.repartidorId === delivery.repartidorId)!;
+    const token = await signIn(request, driver.email);
+    const ownOrders = await apiGet(request, '/pedidos/mis-entregas', token);
+    expect(ownOrders).toHaveLength(1);
+    expect(ownOrders[0].entregasParciales).toHaveLength(1);
+    const ownDelivery = ownOrders[0].entregasParciales[0];
+    expect(ownDelivery.id).toBe(delivery.id);
+    expect(ownDelivery.ubicacionRepartidor).toMatchObject({ latitud: expect.any(Number), longitud: expect.any(Number) });
+    expect(ownDelivery.estadoCobro).toBe('POR_COBRAR');
+    amounts.push(ownDelivery.montoACobrar);
+    const ownRoute = await request.get(`${apiOrigin}/rutas/entregas/${delivery.id}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(ownRoute.ok(), await ownRoute.text()).toBeTruthy();
+
+    const driverPage = await browser.newPage({ permissions: ['geolocation'], geolocation: { latitude: -13.1588, longitude: -74.2239 } });
+    const pageRoute = driverPage.waitForResponse(response => response.url().includes(`/rutas/entregas/${delivery.id}`));
+    await login(driverPage, driver.email);
+    await pageRoute;
+    await expect(driverPage.getByText('A cobrar por tu entrega:')).toBeVisible();
+    await expect(driverPage.getByText(`S/. ${ownDelivery.montoACobrar.toFixed(2)}`)).toBeVisible();
+    await expect(driverPage.getByText(/falta una ubicación GPS reciente/i)).toHaveCount(0);
+    await driverPage.close();
+  }
+  expect(amounts.sort((a, b) => a - b)).toEqual([15, 16.5]);
+
+  const first = order.entregasParciales[0];
+  const other = order.entregasParciales[1];
+  const otherDriver = seed.users.drivers.find(candidate => candidate.repartidorId === other.repartidorId)!;
+  const otherToken = await signIn(request, otherDriver.email);
+  const forbidden = await request.get(`${apiOrigin}/rutas/entregas/${first.id}`, {
+    headers: { authorization: `Bearer ${otherToken}` },
+  });
+  expect(forbidden.status()).toBe(403);
+  const adminOrders = await apiGet(request, '/pedidos', adminToken);
+  expect(adminOrders).toHaveLength(1);
+  expect(adminOrders[0].total).toBe(31.50);
 });
 
 test('entrega fallida e incidencia desde el repartidor; pérdida confirmada y autorización por rol', async ({ page, browser, request }) => {

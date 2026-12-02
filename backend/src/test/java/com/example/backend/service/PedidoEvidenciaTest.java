@@ -8,6 +8,10 @@ import com.example.backend.exception.OperacionInvalidaException;
 import com.example.backend.model.Cliente;
 import com.example.backend.model.EntregaParcial;
 import com.example.backend.model.EstadoEntregaParcial;
+import com.example.backend.model.ModalidadReparto;
+import com.example.backend.model.MetodoPago;
+import com.example.backend.model.DetallePedido;
+import com.example.backend.model.LineaEntregaParcial;
 import com.example.backend.model.Pedido;
 import com.example.backend.model.Repartidor;
 import com.example.backend.model.Rol;
@@ -32,11 +36,16 @@ import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Flux;
 import reactor.test.StepVerifier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -146,6 +155,62 @@ class PedidoEvidenciaTest {
                 .verify();
 
         verifyNoInteractions(pedidoRepository, storage);
+    }
+
+    @Test
+    void misEntregasConservaGpsEnriquecidoYCalculaSoloElCobroPropio() {
+        ReflectionTestUtils.setField(pedidoService, "mapper", new EntityMapper());
+        Pedido pedido = new Pedido();
+        pedido.setId("pedido-dividido");
+        pedido.setEstado(com.example.backend.model.EstadoPedido.EN_CAMINO);
+        pedido.setModalidadReparto(ModalidadReparto.MULTIPLE);
+        pedido.setMetodoPago(MetodoPago.EFECTIVO);
+        pedido.setTotal(new java.math.BigDecimal("31.50"));
+
+        EntregaParcial propia = entrega("entrega-11", "repartidor-propio", 11);
+        EntregaParcial ajena = entrega("entrega-10", "repartidor-ajeno", 10);
+        when(pedidoRepository.findByRepartidorId("repartidor-propio")).thenReturn(Flux.empty());
+        when(entregaParcialRepository.findByRepartidorId("repartidor-propio")).thenReturn(Flux.just(propia));
+        when(pedidoRepository.findById("pedido-dividido")).thenReturn(Mono.just(pedido));
+        when(detallePedidoRepository.findByPedidoId("pedido-dividido")).thenReturn(Flux.just(
+                new DetallePedido("detalle-1", "pedido-dividido", "bolsa", 21,
+                        new java.math.BigDecimal("1.50"), new java.math.BigDecimal("31.50"))));
+        when(entregaParcialRepository.findByPedidoId("pedido-dividido")).thenReturn(Flux.just(propia, ajena));
+        when(entregaParcialRepository.estadoReserva(anyString())).thenReturn(Mono.just("RESERVADA"));
+        when(repartidorRepository.findById("repartidor-propio")).thenReturn(Mono.just(repartidor("repartidor-propio")));
+        when(repartidorRepository.findById("repartidor-ajeno")).thenReturn(Mono.just(repartidor("repartidor-ajeno")));
+
+        StepVerifier.create(pedidoService.listarPorRepartidor("repartidor-propio").collectList())
+                .assertNext(pedidos -> {
+                    assertEquals(1, pedidos.size());
+                    var entregasPropias = pedidos.getFirst().getEntregasParciales();
+                    assertEquals(1, entregasPropias.size());
+                    assertEquals("entrega-11", entregasPropias.getFirst().getId());
+                    assertNotNull(entregasPropias.getFirst().getUbicacionRepartidor());
+                    assertEquals("POR_COBRAR", entregasPropias.getFirst().getEstadoCobro());
+                    assertEquals(new java.math.BigDecimal("16.50"), entregasPropias.getFirst().getMontoACobrar());
+                    assertTrue(entregasPropias.stream().noneMatch(entrega -> "repartidor-ajeno".equals(entrega.getRepartidorId())));
+                    assertFalse(entregasPropias.getFirst().getUbicacionRepartidor().getLatitud() == null);
+                }).verifyComplete();
+    }
+
+    private EntregaParcial entrega(String id, String repartidorId, int cantidad) {
+        EntregaParcial entrega = new EntregaParcial();
+        entrega.setId(id);
+        entrega.setPedidoId("pedido-dividido");
+        entrega.setRepartidorId(repartidorId);
+        entrega.setReservaId("reserva-" + id);
+        entrega.setEstado(EstadoEntregaParcial.EN_CAMINO);
+        entrega.setProductos(java.util.List.of(new LineaEntregaParcial("bolsa", cantidad, 0)));
+        return entrega;
+    }
+
+    private Repartidor repartidor(String id) {
+        Repartidor repartidor = new Repartidor();
+        repartidor.setId(id);
+        repartidor.setActivo(true);
+        repartidor.setUbicacionActual(new Ubicacion(-13.16, -74.22));
+        return repartidor;
     }
 
     @Test

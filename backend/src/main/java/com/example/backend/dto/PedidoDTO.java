@@ -233,6 +233,8 @@ public class PedidoDTO {
         private String operacionId;
         private String reservaEstado;
         private List<ResolucionEntregaParcial> resoluciones;
+        private BigDecimal montoACobrar;
+        private String estadoCobro;
     }
 
     @Data

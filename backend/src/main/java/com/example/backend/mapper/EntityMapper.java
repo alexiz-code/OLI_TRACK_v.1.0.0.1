@@ -272,7 +272,7 @@ public class EntityMapper {
                 model.getHistorialEstados() == null ? List.of() : model.getHistorialEstados().stream()
                         .map(historial -> new PedidoDTO.HistorialEntregaParcialResponse(historial.getEstado(),
                                 historial.getFecha(), historial.getUsuarioId(), historial.getComentario())).toList(),
-                model.getOperacionId(), null, model.getResoluciones());
+                model.getOperacionId(), null, model.getResoluciones(), null, null);
     }
 
     private List<PedidoDTO.HistorialEstadoDTO> toHistorialDTO(List<com.example.backend.model.HistorialEstado> lista) {

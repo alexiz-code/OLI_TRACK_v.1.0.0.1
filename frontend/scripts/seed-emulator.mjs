@@ -177,6 +177,19 @@ const product = await api('/productos', {
   },
 });
 
+const cashSplitProduct = await api('/productos', {
+  method: 'POST', token: adminToken,
+  body: {
+    nombre: 'Bolsa cobro E2E S/ 1.50',
+    descripcion: 'Producto para verificar GPS y cobro parcial de pedidos en efectivo.',
+    categoria: 'HIELO',
+    precioUnitario: 1.50,
+    unidadMedida: 'bolsa',
+    pesoUnitarioKg: 0.25,
+    stockInicial: 100,
+  },
+});
+
 for (let index = 0; index < drivers.length; index += 1) {
   const quantity = [20, 30][index];
   await api(`/vehiculos/${drivers[index].vehiculoId}/stock/carga`, {
@@ -185,6 +198,14 @@ for (let index = 0; index < drivers.length; index += 1) {
       operacionId: `seed-emulator-${projectId}-moto-${index + 1}`,
       productos: [{ productoId: product.id, cantidad: quantity }],
       motivo: 'Inventario inicial sintético para E2E local',
+    },
+  });
+  await api(`/vehiculos/${drivers[index].vehiculoId}/stock/carga`, {
+    method: 'POST', token: adminToken,
+    body: {
+      operacionId: `seed-emulator-${projectId}-cash-moto-${index + 1}`,
+      productos: [{ productoId: cashSplitProduct.id, cantidad: [11, 10][index] }],
+      motivo: 'Inventario sintético para prueba de cobros parciales',
     },
   });
 }
@@ -200,6 +221,8 @@ const seed = {
   },
   product: { id: product.id, name: product.nombre, unitPrice: 10, weightKg: 0.25 },
   vehicleQuantities: [20, 30],
+  cashSplitProduct: { id: cashSplitProduct.id, name: cashSplitProduct.nombre, unitPrice: 1.50, weightKg: 0.25 },
+  cashSplitQuantities: [11, 10],
   expected: { requested: 50, assigned: 50, delivered: 50, grossRevenue: 500 },
 };
 const output = join(tmpdir(), 'olitrack-test-seed.json');

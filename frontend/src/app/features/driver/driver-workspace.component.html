@@ -280,18 +280,22 @@
               </p>
 
 
-              <p>
-
-                <span class="font-semibold text-slate-800">
-                  Total a cobrar:
-                </span>
-
-                <b class="text-slate-900 text-sm">
-                  S/. {{ p.total.toFixed(2) }}
-                  ({{ p.metodoPago }})
-                </b>
-
-              </p>
+              @if (p.modalidadReparto === 'MULTIPLE' && entregaParcial(p); as miEntrega) {
+                <p class="rounded-lg bg-amber-50 p-2 text-sm">
+                  <span class="font-semibold text-slate-800">A cobrar por tu entrega:</span>
+                  <b class="ml-1 text-slate-900">
+                    @if (miEntrega.estadoCobro === 'PAGADO') { Pagado }
+                    @else if (miEntrega.estadoCobro === 'POR_VERIFICAR' || miEntrega.montoACobrar == null) { Importe por verificar }
+                    @else { S/. {{ miEntrega.montoACobrar | number:'1.2-2' }} }
+                  </b>
+                  <span class="ml-1 text-slate-600">({{ p.metodoPago }})</span>
+                </p>
+              } @else {
+                <p>
+                  <span class="font-semibold text-slate-800">Total a cobrar:</span>
+                  <b class="text-slate-900 text-sm">S/. {{ p.total.toFixed(2) }} ({{ p.metodoPago }})</b>
+                </p>
+              }
 
 
               <p
