@@ -132,7 +132,9 @@ class EntregaParcialResolucionEmulatorTest {
         assertEquals(2, stock(f.targetVehicle(), f.product()).getReservado());
         assertEquals(2, firestore.collection(Colecciones.MOVIMIENTOS_INVENTARIO_VEHICULOS)
                 .whereEqualTo("operacionId", request.getIdempotencyKey()).get().get().size());
-        assertEquals(0, firestore.collection(Colecciones.KARDEX).whereEqualTo("productoId", f.product()).get().get().size());
+        var kardexTransfer = firestore.collection(Colecciones.KARDEX).whereEqualTo("productoId", f.product()).get().get().getDocuments();
+        assertEquals(1, kardexTransfer.stream().filter(doc -> "TRANSFERENCIA_SALIDA".equals(doc.getString("tipoMovimiento"))).count());
+        assertEquals(1, kardexTransfer.stream().filter(doc -> "TRANSFERENCIA_ENTRADA".equals(doc.getString("tipoMovimiento"))).count());
     }
 
     @Test
@@ -365,7 +367,8 @@ class EntregaParcialResolucionEmulatorTest {
             assertEquals("ENTREGADA", firestore.collection(Colecciones.RESERVAS_STOCK).document(reservations[i])
                     .get().get().getString("estado"));
         }
-        assertEquals(2, firestore.collection(Colecciones.KARDEX).whereEqualTo("productoId", product).get().get().size());
+        assertEquals(2, firestore.collection(Colecciones.KARDEX).whereEqualTo("productoId", product).get().get().getDocuments().stream()
+                .filter(doc -> "SALIDA".equals(doc.getString("tipoMovimiento"))).count());
     }
 
     @Test

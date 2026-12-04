@@ -200,6 +200,10 @@ public class PedidoDTO {
         private ModalidadReparto modalidadReparto;
         private List<ProgresoProductoPedido> progresoProductos;
         private List<EntregaParcialResponse> entregasParciales;
+        private String estadoAsignacion;
+        private String codigoMotivoAsignacion;
+        private String detalleMotivoAsignacion;
+        private Integer intentosAsignacion;
     }
 
     @Data

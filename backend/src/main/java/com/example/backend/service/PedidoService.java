@@ -721,26 +721,20 @@ public class PedidoService {
     // Asignación de repartidores
     // =====================================================================
 
-    public Mono<PedidoDTO.Response> asignarRepartidor(String pedidoId, String repartidorId) {
-        return asignarRepartidor(pedidoId, repartidorId, true);
-    }
-
-    private Mono<PedidoDTO.Response> asignarRepartidor(
+    private Mono<PedidoDTO.Response> asignarCandidatoAutomatico(
             String pedidoId,
-            String repartidorId,
-            boolean asignacionManual
+            String repartidorId
     ) {
         return pedidoRepository.findById(pedidoId)
                 .flatMap(actual -> repartidorId.equals(actual.getRepartidorId())
                         ? enriquecer(actual)
-                        : adquirirLeaseYAsignar(pedidoId, repartidorId, asignacionManual))
-                .switchIfEmpty(Mono.defer(() -> adquirirLeaseYAsignar(pedidoId, repartidorId, asignacionManual)));
+                        : adquirirLeaseYAsignar(pedidoId, repartidorId))
+                .switchIfEmpty(Mono.defer(() -> adquirirLeaseYAsignar(pedidoId, repartidorId)));
     }
 
     private Mono<PedidoDTO.Response> adquirirLeaseYAsignar(
             String pedidoId,
-            String repartidorId,
-            boolean asignacionManual
+            String repartidorId
     ) {
         String token = UUID.randomUUID().toString();
         return pedidoRepository.iniciarAsignacion(pedidoId, token)
@@ -749,7 +743,7 @@ public class PedidoService {
                         return Mono.error(new OperacionInvalidaException(
                                 "El pedido ya está asignado o está siendo procesado para asignación."));
                     }
-                    return asignarBajoLease(pedidoId, repartidorId, asignacionManual)
+                    return asignarBajoLease(pedidoId, repartidorId)
                             .flatMap(response -> pedidoRepository.finalizarAsignacion(pedidoId, token)
                                     .thenReturn(response))
                             .onErrorResume(error -> pedidoRepository.finalizarAsignacion(pedidoId, token)
@@ -760,8 +754,7 @@ public class PedidoService {
 
     private Mono<PedidoDTO.Response> asignarBajoLease(
             String pedidoId,
-            String repartidorId,
-            boolean asignacionManual
+            String repartidorId
     ) {
         return uidActual()
                 .flatMap(uid -> buscar(pedidoId)
@@ -782,9 +775,7 @@ public class PedidoService {
                                         "El pedido ya está asignado; usa la operación de reasignación."));
                             }
                             return repartidorService.sincronizarEstados()
-                                    .then(asignacionManual
-                                            ? repartidorRepository.reclamarParaAsignacionManual(repartidorId)
-                                            : repartidorRepository.reclamarDisponible(repartidorId))
+                                    .then(repartidorRepository.reclamarDisponible(repartidorId))
                                     .onErrorMap(IllegalStateException.class,
                                             error -> new OperacionInvalidaException(error.getMessage()))
                                     .flatMap(repartidor -> {
@@ -869,7 +860,7 @@ public class PedidoService {
                             .collectList()
                             .flatMap(disponibles -> ordenarCandidatosPorEta(disponibles, destino).collectList()
                                     .flatMap(ordenados -> Flux.fromIterable(ordenados)
-                                            .concatMap(repartidor -> asignarRepartidor(pedidoId, repartidor.getId(), false)
+                                            .concatMap(repartidor -> asignarCandidatoAutomatico(pedidoId, repartidor.getId())
                                                     .doOnError(error -> log.debug(
                                                             "Candidato individual rechazado pedidoId={} repartidorId={} vehiculoId={} motivo={}",
                                                             pedidoId, repartidor.getId(), repartidor.getVehiculoId(), error.getMessage()))
@@ -1108,67 +1099,6 @@ public class PedidoService {
                 && ubicacion.getLatitud() >= -90 && ubicacion.getLatitud() <= 90
                 && ubicacion.getLongitud() >= -180 && ubicacion.getLongitud() <= 180;
     }
-
-    public Mono<PedidoDTO.Response> reasignar(String pedidoId, String nuevoRepartidorId, String comentario) {
-        return uidActual()
-                .flatMap(uid -> buscar(pedidoId)
-                        .flatMap(pedido -> {
-                            if (pedido.getEstado() == EstadoPedido.ENTREGADO
-                                    || pedido.getEstado() == EstadoPedido.CANCELADO) {
-                                return Mono.error(new OperacionInvalidaException(
-                                        "No se puede reasignar un pedido finalizado"
-                                ));
-                            }
-                            if (pedido.getEstado() == EstadoPedido.EN_CAMINO) {
-                                return Mono.error(new OperacionInvalidaException(
-                                        "No se puede interrumpir una entrega que ya está en ruta."));
-                            }
-
-                            if (!StringUtils.hasText(pedido.getRepartidorId())) {
-                                return Mono.error(new OperacionInvalidaException(
-                                        "El pedido aún no tiene repartidor: use asignar"
-                                ));
-                            }
-
-                            if (nuevoRepartidorId.equals(pedido.getRepartidorId())) {
-                                return Mono.error(new OperacionInvalidaException(
-                                        "El pedido ya está asignado a ese repartidor"
-                                ));
-                            }
-
-                            String anterior = pedido.getRepartidorId();
-
-                            return repartidorRepository.reclamarDisponible(nuevoRepartidorId)
-                                    .onErrorMap(IllegalStateException.class,
-                                            error -> new OperacionInvalidaException(error.getMessage()))
-                                    .flatMap(nuevo -> {
-                                        pedido.setRepartidorId(nuevo.getId());
-                                        pedido.setEntregaAceptada(true);
-                                        pedido.setOrdenEntrega(nuevo.getUltimaOrdenEntrega());
-                                        pedido.setAsignadoEn(new Date());
-
-                                        return inventarioVehiculoRepository.reasignarReservaPedido(
-                                                        pedidoId, anterior, nuevo.getId(), nuevo.getUltimaOrdenEntrega())
-                                                .then(pedidoRepository.findById(pedidoId))
-                                                .flatMap(actualizado -> {
-                                                    agregarHistorial(
-                                                            actualizado,
-                                                            actualizado.getEstado(),
-                                                            uid,
-                                                            "Reasignado de " + corto(anterior) + " a " + corto(nuevo.getId())
-                                                                    + (StringUtils.hasText(comentario) ? ": " + comentario : "")
-                                                    );
-                                                    return pedidoRepository.save(actualizado);
-                                                })
-                                                .flatMap(guardado -> liberarRepartidorSiLibre(anterior)
-                                                        .thenReturn(guardado))
-                                                .onErrorResume(error -> liberarRepartidorSiLibre(nuevo.getId())
-                                                        .then(Mono.error(error)));
-                                    });
-                        })
-                        .flatMap(this::enriquecer));
-    }
-
 
     public Mono<PedidoDTO.Response> cambiarEstado(String pedidoId, EstadoPedido nuevoEstado) {
         return cambiarEstado(pedidoId, nuevoEstado, null);

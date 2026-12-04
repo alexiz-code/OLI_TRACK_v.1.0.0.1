@@ -253,7 +253,9 @@ public class EntityMapper {
                 model.getModalidadReparto() == null
                         ? com.example.backend.model.ModalidadReparto.INDIVIDUAL : model.getModalidadReparto(),
                 model.getProgresoProductos() == null ? List.of() : List.copyOf(model.getProgresoProductos()),
-                List.of()
+                List.of(),
+                model.getEstadoAsignacion(), model.getCodigoMotivoAsignacion(),
+                model.getDetalleMotivoAsignacion(), model.getIntentosAsignacion()
         );
         return response;
     }
@@ -344,7 +346,14 @@ public class EntityMapper {
                 model.getStockAnterior(),
                 model.getStockNuevo(),
                 model.getMotivo(),
-                model.getCreadoEn()
+                model.getCreadoEn(),
+                model.getUbicacionTipo(), model.getUbicacionId(), model.getVehiculoId(), model.getRepartidorId(),
+                model.getStockFisicoAnterior(), model.getStockFisicoNuevo(),
+                model.getReservadoAnterior(), model.getReservadoNuevo(),
+                model.getDisponibleAnterior(), model.getDisponibleNuevo(),
+                model.getOrigenTipo(), model.getOrigenId(), model.getDestinoTipo(), model.getDestinoId(),
+                model.getResponsableId(), model.getReferenciaTipo(), model.getReferenciaId(),
+                model.getPedidoId(), model.getEntregaId(), model.getTransferenciaId(), model.getOperacionId()
         );
     }
 

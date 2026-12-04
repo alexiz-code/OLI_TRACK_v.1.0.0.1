@@ -50,6 +50,8 @@ public class InventarioDTO {
         private Integer cantidad;
 
         private String motivo;
+
+        private String operacionId;
     }
 
     @Data

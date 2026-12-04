@@ -112,6 +112,10 @@ export interface Pedido {
   modalidadReparto?: ModalidadReparto;
   progresoProductos?: ProgresoProductoPedido[];
   entregasParciales?: EntregaParcial[];
+  estadoAsignacion?: string;
+  codigoMotivoAsignacion?: string;
+  detalleMotivoAsignacion?: string;
+  intentosAsignacion?: number;
   estado: EstadoPedido;
   total: number;
   direccionEntrega: string;

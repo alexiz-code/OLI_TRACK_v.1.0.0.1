@@ -99,6 +99,7 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
 
             Date ahora = new Date();
             List<AsignacionLeida> leidas = new ArrayList<>();
+            List<Kardex> saldosIniciales = new ArrayList<>();
             for (var asignacion : plan) {
                 String repartidorId = asignacion.repartidorId();
                 DocumentReference repartidorRef = firestore.collection(Colecciones.REPARTIDORES).document(repartidorId);
@@ -152,6 +153,9 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                                 "El stock disponible cambió en una de las motos.");
                     }
                     stock.setId(stockDoc.getId());
+                    Kardex inicial = saldoInicialSiFalta(transaction, "MOTO", asignacion.vehiculoId(),
+                            asignacion.vehiculoId(), repartidorId, producto.getKey(), stock.getStockFisico(), stock.getReservado(), new Date());
+                    if (inicial != null) saldosIniciales.add(inicial);
                     stocks.put(producto.getKey(), stock);
                 }
                 QuerySnapshot entregasActivas = transaction.get(firestore.collection(Colecciones.ENTREGAS_PARCIALES)
@@ -203,13 +207,24 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             int numeroEscrituras = leidas.stream().mapToInt(l -> l.stocks().size() + 3).sum() + 1;
             if (numeroEscrituras > 450) throw new IllegalArgumentException("El plan excede el límite seguro de operaciones Firestore.");
 
+            for (Kardex inicial : saldosIniciales) transaction.set(
+                    firestore.collection(Colecciones.KARDEX).document(inicial.getId()), inicial);
             for (int i = 0; i < leidas.size(); i++) {
                 AsignacionLeida leida = leidas.get(i);
                 EntregaParcial entrega = nuevas.get(i);
                 for (var linea : leida.asignacion().cantidades().entrySet()) {
                     InventarioVehiculo stock = leida.stocks().get(linea.getKey());
+                    int fisico = stock.getStockFisico();
                     transaction.update(collection().document(stock.getId()), "reservado", stock.getReservado() + linea.getValue(),
                             "repartidorId", leida.asignacion().repartidorId(), "actualizadoEn", ahora);
+                    Kardex kardex = crearKardex("reserva:" + entrega.getId(), linea.getKey(), TipoMovimiento.RESERVA,
+                            linea.getValue(), "MOTO", leida.asignacion().vehiculoId(), leida.asignacion().vehiculoId(),
+                            leida.asignacion().repartidorId(), fisico, stock.getReservado(), fisico,
+                            stock.getReservado() + linea.getValue(), "RESERVA PEDIDO " + pedidoId, ahora);
+                    kardex.setPedidoId(pedidoId); kardex.setEntregaId(entrega.getId());
+                    kardex.setReferenciaTipo("PEDIDO"); kardex.setReferenciaId(pedidoId);
+                    kardex.setOperacionId(operacionId); kardex.setResponsableId("SISTEMA");
+                    transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
                 }
                 Map<String, Object> reserva = new HashMap<>();
                 reserva.put("reservaId", entrega.getReservaId());
@@ -282,6 +297,7 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 validarCapacidadCarga(transaction, vehiculoId, vehiculoSnapshot.toObject(Vehiculo.class));
             }
             java.util.Map<String, InventarioVehiculo> stocks = new java.util.LinkedHashMap<>();
+            java.util.List<Kardex> saldosIniciales = new java.util.ArrayList<>();
             for (java.util.Map.Entry<String, Integer> entrada : entradas) {
                 if (entrada.getValue() == null || entrada.getValue() <= 0) {
                     throw new IllegalArgumentException("La cantidad reservada debe ser mayor que cero.");
@@ -309,14 +325,28 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                             + " reservado=" + reservado + " disponible=" + disponible);
                 }
                 stock.setId(stockSnapshot.getId());
+                Kardex inicial = saldoInicialSiFalta(transaction, "MOTO", vehiculoId, vehiculoId, repartidorId,
+                        entrada.getKey(), stock.getStockFisico(), stock.getReservado(), new Date());
+                if (inicial != null) saldosIniciales.add(inicial);
                 stocks.put(entrada.getKey(), stock);
             }
+            for (Kardex inicial : saldosIniciales) transaction.set(
+                    firestore.collection(Colecciones.KARDEX).document(inicial.getId()), inicial);
             for (java.util.Map.Entry<String, Integer> entrada : entradas) {
                 InventarioVehiculo stock = stocks.get(entrada.getKey());
+                int fisico = stock.getStockFisico();
+                Date ahora = new Date();
                 stock.setReservado(stock.getReservado() + entrada.getValue());
                 stock.setRepartidorId(repartidorId);
                 stock.setActualizadoEn(new Date());
                 transaction.set(collection().document(stock.getId()), stock);
+                Kardex kardex = crearKardex("reserva:" + pedidoId, entrada.getKey(), TipoMovimiento.RESERVA,
+                        entrada.getValue(), "MOTO", vehiculoId, vehiculoId, repartidorId, fisico,
+                        stock.getReservado() - entrada.getValue(), fisico, stock.getReservado(),
+                        "RESERVA PEDIDO " + pedidoId, ahora);
+                kardex.setPedidoId(pedidoId); kardex.setReferenciaTipo("PEDIDO"); kardex.setReferenciaId(pedidoId);
+                kardex.setOperacionId(pedidoId); kardex.setResponsableId("SISTEMA");
+                transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
             }
             transaction.set(operacionRef, java.util.Map.of(
                     "pedidoId", pedidoId,
@@ -348,6 +378,9 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 throw new IllegalStateException("La reserva no contiene cantidades válidas.");
             }
             java.util.List<InventarioVehiculo> stocksLiberar = new java.util.ArrayList<>();
+            java.util.List<Kardex> saldosIniciales = new java.util.ArrayList<>();
+            java.util.List<Kardex> eventos = new java.util.ArrayList<>();
+            Date ahora = new Date();
             for (java.util.Map.Entry<?, ?> entrada : cantidades.entrySet()) {
                 String productoId = String.valueOf(entrada.getKey());
                 int cantidad = ((Number) entrada.getValue()).intValue();
@@ -357,10 +390,24 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 }
                 InventarioVehiculo stock = stockSnapshot.toObject(InventarioVehiculo.class);
                 stock.setId(stockSnapshot.getId());
+                int fisico = stock.getStockFisico();
+                int reservadoAntes = stock.getReservado();
                 stock.setReservado(Math.max(0, stock.getReservado() - cantidad));
-                stock.setActualizadoEn(new Date());
+                stock.setActualizadoEn(ahora);
+                Kardex inicial = saldoInicialSiFalta(transaction, "MOTO", vehiculoId, vehiculoId,
+                        operacion.getString("repartidorId"), productoId, fisico, reservadoAntes, ahora);
+                if (inicial != null) saldosIniciales.add(inicial);
                 stocksLiberar.add(stock);
+                Kardex kardex = crearKardex("liberacion:" + pedidoId, productoId, TipoMovimiento.LIBERACION_RESERVA,
+                        Math.min(cantidad, reservadoAntes), "MOTO", vehiculoId, vehiculoId,
+                        operacion.getString("repartidorId"), fisico, reservadoAntes, fisico,
+                        stock.getReservado(), "LIBERACION DE RESERVA PEDIDO " + pedidoId, ahora);
+                kardex.setPedidoId(pedidoId); kardex.setReferenciaTipo("PEDIDO"); kardex.setReferenciaId(pedidoId);
+                kardex.setOperacionId(pedidoId); kardex.setResponsableId("SISTEMA");
+                eventos.add(kardex);
             }
+            for (Kardex item : saldosIniciales) transaction.set(firestore.collection(Colecciones.KARDEX).document(item.getId()), item);
+            for (Kardex item : eventos) transaction.set(firestore.collection(Colecciones.KARDEX).document(item.getId()), item);
             for (InventarioVehiculo stock : stocksLiberar) {
                 DocumentReference stockRef = collection().document(stock.getId());
                 transaction.set(stockRef, stock);
@@ -391,6 +438,9 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 throw new IllegalStateException("La reserva no contiene cantidades válidas.");
             }
             java.util.List<InventarioVehiculo> stocksEntregar = new java.util.ArrayList<>();
+            java.util.List<Kardex> saldosIniciales = new java.util.ArrayList<>();
+            java.util.List<Kardex> eventos = new java.util.ArrayList<>();
+            java.util.List<MovimientoInventarioVehiculo> movimientosVehiculo = new java.util.ArrayList<>();
             for (java.util.Map.Entry<?, ?> entrada : cantidades.entrySet()) {
                 String productoId = String.valueOf(entrada.getKey());
                 int cantidad = ((Number) entrada.getValue()).intValue();
@@ -404,25 +454,32 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                     throw new IllegalStateException("La reserva del pedido no coincide con el stock reservado.");
                 }
                 int fisicoAnterior = stock.getStockFisico();
+                Kardex inicial = saldoInicialSiFalta(transaction, "MOTO", vehiculoId, vehiculoId,
+                        operacion.getString("repartidorId"), productoId, fisicoAnterior, stock.getReservado(), new Date());
+                if (inicial != null) saldosIniciales.add(inicial);
                 stock.setReservado(stock.getReservado() - cantidad);
                 stock.setEntregado(stock.getEntregado() + cantidad);
                 stock.setActualizadoEn(new Date());
                 stocksEntregar.add(stock);
-                Kardex kardex = new Kardex();
+                Kardex kardex = crearKardex("entrega-pedido:" + pedidoId, productoId, TipoMovimiento.SALIDA,
+                        cantidad, "MOTO", vehiculoId, vehiculoId, operacion.getString("repartidorId"),
+                        fisicoAnterior, stock.getReservado() + cantidad, fisicoAnterior - cantidad,
+                        stock.getReservado(), "ENTREGA PEDIDO " + pedidoId, new Date());
                 kardex.setId("entrega_" + pedidoId + "_" + productoId);
-                kardex.setProductoId(productoId);
-                kardex.setTipoMovimiento(TipoMovimiento.SALIDA);
-                kardex.setCantidad(cantidad);
-                kardex.setStockAnterior(fisicoAnterior);
-                kardex.setStockNuevo(fisicoAnterior - cantidad);
                 kardex.setMotivo("ENTREGA PEDIDO " + pedidoId + " · VEHICULO " + vehiculoId);
-                transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
+                kardex.setPedidoId(pedidoId); kardex.setReferenciaTipo("PEDIDO"); kardex.setReferenciaId(pedidoId);
+                kardex.setResponsableId("SISTEMA"); eventos.add(kardex);
                 MovimientoInventarioVehiculo movimiento = crearMovimiento(pedidoId + "_entrega_" + productoId,
                         vehiculoId, operacion.getString("repartidorId"), productoId, cantidad,
                         "Entrega confirmada del pedido " + pedidoId, null, TipoMovimientoVehiculo.ENTREGA_PEDIDO);
-                transaction.set(firestore.collection(Colecciones.MOVIMIENTOS_INVENTARIO_VEHICULOS)
-                        .document(movimiento.getId()), movimiento);
+                movimiento.setId(UUID.nameUUIDFromBytes((pedidoId + "|entrega|" + productoId)
+                        .getBytes(StandardCharsets.UTF_8)).toString());
+                movimientosVehiculo.add(movimiento);
             }
+            for (Kardex item : saldosIniciales) transaction.set(firestore.collection(Colecciones.KARDEX).document(item.getId()), item);
+            for (Kardex item : eventos) transaction.set(firestore.collection(Colecciones.KARDEX).document(item.getId()), item);
+            for (MovimientoInventarioVehiculo movimiento : movimientosVehiculo) transaction.set(
+                    firestore.collection(Colecciones.MOVIMIENTOS_INVENTARIO_VEHICULOS).document(movimiento.getId()), movimiento);
             for (InventarioVehiculo stock : stocksEntregar) {
                 DocumentReference stockRef = collection().document(stock.getId());
                 transaction.set(stockRef, stock);
@@ -474,6 +531,7 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 }
             }
             Map<String, InventarioVehiculo> stocks = new LinkedHashMap<>();
+            List<Kardex> saldosIniciales = new ArrayList<>();
             for (LineaEntregaParcial linea : entrega.getProductos()) {
                 DocumentSnapshot stockDoc = stockDocs.get(linea.getProductoId());
                 if (stockDoc == null || linea.getCantidadAsignada() <= 0) {
@@ -484,6 +542,9 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                     throw new IllegalStateException("La reserva de inventario no coincide con la cantidad asignada.");
                 }
                 stock.setId(stockDoc.getId());
+                Kardex inicial = saldoInicialSiFalta(transaction, "MOTO", entrega.getVehiculoId(), entrega.getVehiculoId(),
+                        entrega.getRepartidorId(), linea.getProductoId(), stock.getStockFisico(), stock.getReservado(), new Date());
+                if (inicial != null) saldosIniciales.add(inicial);
                 stocks.put(linea.getProductoId(), stock);
             }
             Pedido pedido = pedidoDoc.toObject(Pedido.class);
@@ -502,6 +563,8 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 item.setCantidadPendiente(item.getCantidadSolicitada() - item.getCantidadEntregada());
                 linea.setCantidadEntregada(linea.getCantidadAsignada());
             }
+            for (Kardex inicial : saldosIniciales) transaction.set(
+                    firestore.collection(Colecciones.KARDEX).document(inicial.getId()), inicial);
             for (LineaEntregaParcial linea : entrega.getProductos()) {
                 InventarioVehiculo stock = stocks.get(linea.getProductoId());
                 int anterior = stock.getStockFisico();
@@ -510,14 +573,15 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 stock.setActualizadoEn(ahora);
                 transaction.update(collection().document(stock.getId()), "reservado", stock.getReservado(),
                         "entregado", stock.getEntregado(), "actualizadoEn", ahora);
-                Kardex kardex = new Kardex();
+                Kardex kardex = crearKardex("entrega-parcial:" + entregaId, linea.getProductoId(),
+                        TipoMovimiento.SALIDA, linea.getCantidadAsignada(), "MOTO", entrega.getVehiculoId(),
+                        entrega.getVehiculoId(), entrega.getRepartidorId(), anterior,
+                        stock.getReservado() + linea.getCantidadAsignada(), anterior - linea.getCantidadAsignada(),
+                        stock.getReservado(), "ENTREGA PARCIAL " + entregaId + " · PEDIDO " + pedidoId, ahora);
                 kardex.setId("entrega_parcial_" + entregaId + "_" + linea.getProductoId());
-                kardex.setProductoId(linea.getProductoId());
-                kardex.setTipoMovimiento(TipoMovimiento.SALIDA);
-                kardex.setCantidad(linea.getCantidadAsignada());
-                kardex.setStockAnterior(anterior);
-                kardex.setStockNuevo(anterior - linea.getCantidadAsignada());
-                kardex.setMotivo("ENTREGA PARCIAL " + entregaId + " · PEDIDO " + pedidoId);
+                kardex.setPedidoId(pedidoId); kardex.setEntregaId(entregaId);
+                kardex.setReferenciaTipo("ENTREGA_PARCIAL"); kardex.setReferenciaId(entregaId);
+                kardex.setOperacionId(entregaId); kardex.setResponsableId(uid);
                 transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
                 MovimientoInventarioVehiculo movimiento = crearMovimiento(entregaId + "_entrega_" + linea.getProductoId(),
                         entrega.getVehiculoId(), entrega.getRepartidorId(), linea.getProductoId(),
@@ -585,6 +649,7 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             QuerySnapshot entregasDoc = transaction.get(firestore.collection(Colecciones.ENTREGAS_PARCIALES)
                     .whereEqualTo("pedidoId", pedidoId)).get();
             List<CancelacionParcial> cancelaciones = new ArrayList<>();
+            List<Kardex> saldosIniciales = new ArrayList<>();
             for (DocumentSnapshot doc : entregasDoc.getDocuments()) {
                 EntregaParcial entrega = doc.toObject(EntregaParcial.class);
                 if (entrega == null || entrega.getEstado() == EstadoEntregaParcial.CANCELADA
@@ -620,6 +685,10 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                         throw new IllegalStateException("La reserva no coincide con el inventario al cancelar.");
                     }
                     stock.setId(stockDoc.getId());
+                    Kardex inicial = saldoInicialSiFalta(transaction, "MOTO", entrega.getVehiculoId(),
+                            entrega.getVehiculoId(), entrega.getRepartidorId(), linea.getProductoId(),
+                            stock.getStockFisico(), stock.getReservado(), new Date());
+                    if (inicial != null) saldosIniciales.add(inicial);
                     stocks.put(linea.getProductoId(), stock);
                 }
                 DocumentReference driverRef = firestore.collection(Colecciones.REPARTIDORES).document(entrega.getRepartidorId());
@@ -633,11 +702,23 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             if (cancelaciones.stream().mapToInt(item -> item.stocks().size() + 4).sum() + 1 > 450) {
                 throw new IllegalArgumentException("El plan es demasiado grande para cancelar en una transacción segura.");
             }
+            for (Kardex inicial : saldosIniciales) transaction.set(
+                    firestore.collection(Colecciones.KARDEX).document(inicial.getId()), inicial);
             for (CancelacionParcial item : cancelaciones) {
                 for (LineaEntregaParcial linea : item.entrega().getProductos()) {
                     InventarioVehiculo stock = item.stocks().get(linea.getProductoId());
+                    int fisico = stock.getStockFisico(); int reservado = stock.getReservado();
                     transaction.update(collection().document(stock.getId()), "reservado",
                             stock.getReservado() - linea.getCantidadAsignada(), "actualizadoEn", ahora);
+                    Kardex liberacion = crearKardex("cancelacion:" + pedidoId + ":" + item.entrega().getId(),
+                            linea.getProductoId(), TipoMovimiento.LIBERACION_RESERVA, linea.getCantidadAsignada(),
+                            "MOTO", item.entrega().getVehiculoId(), item.entrega().getVehiculoId(),
+                            item.entrega().getRepartidorId(), fisico, reservado, fisico,
+                            reservado - linea.getCantidadAsignada(), "RESERVA LIBERADA POR CANCELACION " + pedidoId, ahora);
+                    liberacion.setPedidoId(pedidoId); liberacion.setEntregaId(item.entrega().getId());
+                    liberacion.setReferenciaTipo("PEDIDO"); liberacion.setReferenciaId(pedidoId);
+                    liberacion.setResponsableId("SISTEMA");
+                    transaction.set(firestore.collection(Colecciones.KARDEX).document(liberacion.getId()), liberacion);
                 }
                 transaction.update(item.reservaRef(), "estado", "LIBERADA", "actualizadoEn", ahora);
                 EntregaParcial entrega = item.entrega();
@@ -781,6 +862,27 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             Map<String,DocumentSnapshot> plantStocks = accion == com.example.backend.model.AccionResolucionEntrega.DEVOLVER_A_PLANTA
                     ? leerStocksPlanta(tx, qty.keySet()) : Map.of();
             Date now = new Date();
+            List<Kardex> saldosIniciales = new ArrayList<>();
+            for (var item : qty.entrySet()) {
+                InventarioVehiculo sourceStock = sourceStocks.get(item.getKey());
+                Kardex inicialOrigen = saldoInicialSiFalta(tx, "MOTO", failed.getVehiculoId(), failed.getVehiculoId(),
+                        failed.getRepartidorId(), item.getKey(), sourceStock.getStockFisico(), sourceStock.getReservado(), now);
+                if (inicialOrigen != null) saldosIniciales.add(inicialOrigen);
+                InventarioVehiculo destinationStock = targetStocks.get(item.getKey());
+                if (destinationStock != null) {
+                    Kardex inicialDestino = saldoInicialSiFalta(tx, "MOTO", targetVehicleId, targetVehicleId,
+                            targetDriverId, item.getKey(), destinationStock.getStockFisico(), destinationStock.getReservado(), now);
+                    if (inicialDestino != null) saldosIniciales.add(inicialDestino);
+                }
+                DocumentSnapshot plantStock = plantStocks.get(item.getKey());
+                if (plantStock != null) {
+                    Inventario plantInventory = plantStock.toObject(Inventario.class);
+                    Kardex inicialPlanta = saldoInicialSiFalta(tx, "ALMACEN_PRINCIPAL", "ALMACEN_PRINCIPAL",
+                            null, null, item.getKey(), plantInventory.getStockActual(), 0, now);
+                    if (inicialPlanta != null) saldosIniciales.add(inicialPlanta);
+                }
+            }
+            for (Kardex inicial : saldosIniciales) tx.set(firestore.collection(Colecciones.KARDEX).document(inicial.getId()), inicial);
             String newId = retry || reassign ? UUID.nameUUIDFromBytes((entregaId + "|" + rid).getBytes(StandardCharsets.UTF_8)).toString() : null;
             String newReservationId = reassign ? "reserva-" + newId : failed.getReservaId();
             List<ResolucionEntregaParcial> resolutions = failed.getResoluciones() == null ? new ArrayList<>() : new ArrayList<>(failed.getResoluciones());
@@ -807,9 +909,18 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                     } else {
                         for (var item : qty.entrySet()) {
                             InventarioVehiculo stockDestino = targetStocks.get(item.getKey());
+                            int fisicoAntes = stockDestino.getStockFisico(), reservadoAntes = stockDestino.getReservado();
                             stockDestino.setReservado(Math.addExact(stockDestino.getReservado(), item.getValue()));
                             stockDestino.setActualizadoEn(now);
                             tx.set(collection().document(stockDestino.getId()), stockDestino);
+                            Kardex reserva = crearKardex("resolucion-reserva:" + rid, item.getKey(),
+                                    TipoMovimiento.RESERVA, item.getValue(), "MOTO", targetVehicleId, targetVehicleId,
+                                    targetDriverId, fisicoAntes, reservadoAntes, fisicoAntes, stockDestino.getReservado(),
+                                    request.getMotivo(), now);
+                            reserva.setPedidoId(pedidoId); reserva.setEntregaId(newId);
+                            reserva.setReferenciaTipo("ENTREGA_PARCIAL"); reserva.setReferenciaId(newId);
+                            reserva.setResponsableId(uid);
+                            tx.set(firestore.collection(Colecciones.KARDEX).document(reserva.getId()), reserva);
                         }
                     }
                     tx.update(reserveRef, "reasignadaAEntregaId", newId, "reasignadaAReservaId", newReservationId,
@@ -941,9 +1052,25 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             Map<String,InventarioVehiculo> target, Date now, String uid, String reason) {
         for (String productId : qty.keySet()) {
             int amount=qty.get(productId); InventarioVehiculo src=source.get(productId), dst=target.get(productId);
+            int sourcePhysicalBefore=src.getStockFisico(), sourceReservedBefore=src.getReservado();
+            int targetPhysicalBefore=dst.getStockFisico(), targetReservedBefore=dst.getReservado();
             src.setReservado(src.getReservado()-amount); src.setCargado(src.getCargado()-amount); src.setActualizadoEn(now);
             dst.setCargado(dst.getCargado()+amount); dst.setReservado(dst.getReservado()+amount); dst.setActualizadoEn(now);
             tx.set(collection().document(src.getId()),src); tx.set(collection().document(dst.getId()),dst);
+            Kardex salida = crearKardex("resolucion-transferencia-salida:" + operationId, productId,
+                    TipoMovimiento.TRANSFERENCIA_SALIDA, amount, "MOTO", old.getVehiculoId(), old.getVehiculoId(),
+                    old.getRepartidorId(), sourcePhysicalBefore, sourceReservedBefore, src.getStockFisico(),
+                    src.getReservado(), reason, now);
+            completarTransferencia(salida, operationId, "MOTO", old.getVehiculoId(), "MOTO", targetVehicleId, uid);
+            salida.setPedidoId(old.getPedidoId()); salida.setEntregaId(old.getId());
+            Kardex entrada = crearKardex("resolucion-transferencia-entrada:" + operationId, productId,
+                    TipoMovimiento.TRANSFERENCIA_ENTRADA, amount, "MOTO", targetVehicleId, targetVehicleId,
+                    targetDriverId, targetPhysicalBefore, targetReservedBefore, dst.getStockFisico(),
+                    dst.getReservado(), reason, now);
+            completarTransferencia(entrada, operationId, "MOTO", old.getVehiculoId(), "MOTO", targetVehicleId, uid);
+            entrada.setPedidoId(old.getPedidoId()); entrada.setEntregaId(old.getId());
+            tx.set(firestore.collection(Colecciones.KARDEX).document(salida.getId()), salida);
+            tx.set(firestore.collection(Colecciones.KARDEX).document(entrada.getId()), entrada);
             for (TipoMovimientoVehiculo type : List.of(TipoMovimientoVehiculo.TRANSFERENCIA_SALIDA,TipoMovimientoVehiculo.TRANSFERENCIA_ENTRADA)) {
                 String side=type==TipoMovimientoVehiculo.TRANSFERENCIA_SALIDA?"salida":"entrada";
                 MovimientoInventarioVehiculo move=crearMovimiento(operationId, type==TipoMovimientoVehiculo.TRANSFERENCIA_SALIDA?old.getVehiculoId():targetVehicleId,
@@ -960,14 +1087,31 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             Date now, String uid, String reason, boolean loss) {
         for(String productId:qty.keySet()) {
             int amount=qty.get(productId);InventarioVehiculo stock=source.get(productId);
-            int physicalBefore=stock.getStockFisico();stock.setReservado(stock.getReservado()-amount);stock.setCargado(stock.getCargado()-amount);stock.setActualizadoEn(now);
+            int physicalBefore=stock.getStockFisico(), reservedBefore=stock.getReservado();
+            stock.setReservado(stock.getReservado()-amount);stock.setCargado(stock.getCargado()-amount);stock.setActualizadoEn(now);
             tx.set(collection().document(stock.getId()),stock);
+            Kardex salidaMoto=crearKardex("resolucion-moto-salida:"+operationId,productId,
+                    loss?TipoMovimiento.SALIDA:TipoMovimiento.TRANSFERENCIA_SALIDA,amount,"MOTO",
+                    old.getVehiculoId(),old.getVehiculoId(),old.getRepartidorId(),physicalBefore,reservedBefore,
+                    stock.getStockFisico(),stock.getReservado(),reason,now);
+            salidaMoto.setId("resolucion_"+operationId+"_"+productId);
+            salidaMoto.setPedidoId(old.getPedidoId());salidaMoto.setEntregaId(old.getId());
+            salidaMoto.setReferenciaTipo("RESOLUCION_ENTREGA");salidaMoto.setReferenciaId(operationId);
+            salidaMoto.setResponsableId(uid);
+            if(!loss){salidaMoto.setTransferenciaId(operationId);salidaMoto.setOrigenTipo("MOTO");
+                salidaMoto.setOrigenId(old.getVehiculoId());salidaMoto.setDestinoTipo("ALMACEN_PRINCIPAL");
+                salidaMoto.setDestinoId("ALMACEN_PRINCIPAL");}
             if(!loss){DocumentSnapshot pDoc=plant.get(productId);Inventario p=pDoc.toObject(Inventario.class);int before=p.getStockActual();int after=Math.addExact(before,amount);
                 tx.update(pDoc.getReference(),"stockActual",after,"actualizadoEn",now);
-                tx.set(firestore.collection(Colecciones.KARDEX).document("resolucion_"+operationId+"_"+productId),
-                        new Kardex("resolucion_"+operationId+"_"+productId,productId,TipoMovimiento.ENTRADA,amount,before,after,"Devolución física confirmada por "+uid+": "+reason,now));
-            } else tx.set(firestore.collection(Colecciones.KARDEX).document("resolucion_"+operationId+"_"+productId),
-                    new Kardex("resolucion_"+operationId+"_"+productId,productId,TipoMovimiento.SALIDA,amount,physicalBefore,physicalBefore-amount,"Pérdida/daño confirmado por "+uid+": "+reason,now));
+                Kardex entradaPlanta=crearKardex("resolucion-planta-entrada:"+operationId,productId,
+                        TipoMovimiento.TRANSFERENCIA_ENTRADA,amount,"ALMACEN_PRINCIPAL","ALMACEN_PRINCIPAL",
+                        null,null,before,0,after,0,reason,now);
+                completarTransferencia(entradaPlanta,operationId,"MOTO",old.getVehiculoId(),
+                        "ALMACEN_PRINCIPAL","ALMACEN_PRINCIPAL",uid);
+                entradaPlanta.setPedidoId(old.getPedidoId());entradaPlanta.setEntregaId(old.getId());
+                tx.set(firestore.collection(Colecciones.KARDEX).document(entradaPlanta.getId()),entradaPlanta);
+            }
+            tx.set(firestore.collection(Colecciones.KARDEX).document(salidaMoto.getId()),salidaMoto);
             MovimientoInventarioVehiculo move=crearMovimiento(operationId,old.getVehiculoId(),old.getRepartidorId(),productId,amount,reason,uid,
                     loss?TipoMovimientoVehiculo.AJUSTE:TipoMovimientoVehiculo.DEVOLUCION);
             move.setId(UUID.nameUUIDFromBytes((operationId+"|"+productId).getBytes(StandardCharsets.UTF_8)).toString());
@@ -1090,6 +1234,7 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             }
 
             java.util.List<MovimientoCarga> movimientos = new java.util.ArrayList<>();
+            java.util.List<Kardex> saldosIniciales = new java.util.ArrayList<>();
             for (var entrada : cantidades.entrySet()) {
                 String productoId = entrada.getKey();
                 int cantidad = entrada.getValue() == null ? 0 : entrada.getValue();
@@ -1114,21 +1259,39 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 stock.setCargado(stock.getCargado() + cantidad);
                 stock.setActualizadoEn(new Date());
                 stock.setUltimaCargaEn(new Date());
+                Kardex inicialPlanta = saldoInicialSiFalta(transaction, "ALMACEN_PRINCIPAL", "ALMACEN_PRINCIPAL",
+                        null, null, productoId, anteriorPlanta, 0, new Date());
+                if (inicialPlanta != null) saldosIniciales.add(inicialPlanta);
+                Kardex inicialMoto = saldoInicialSiFalta(transaction, "MOTO", vehiculoId, vehiculoId, repartidorId,
+                        productoId, stock.getStockFisico() - cantidad, stock.getReservado(), new Date());
+                if (inicialMoto != null) saldosIniciales.add(inicialMoto);
                 movimientos.add(new MovimientoCarga(planta.getReference(), stockRef, inventarioPlanta,
                         stock, productoId, cantidad, anteriorPlanta));
             }
             validarCapacidadCargaConTransferencia(transaction, vehiculoId, vehiculo.toObject(Vehiculo.class), cantidades);
+            for (Kardex inicial : saldosIniciales) transaction.set(firestore.collection(Colecciones.KARDEX).document(inicial.getId()), inicial);
             for (MovimientoCarga movimiento : movimientos) {
                 int nuevoPlanta = movimiento.inventarioPlanta().getStockActual() - movimiento.cantidad();
-                transaction.update(movimiento.plantaRef(), "stockActual", nuevoPlanta, "actualizadoEn", new Date());
+                Date ahora = new Date();
+                transaction.update(movimiento.plantaRef(), "stockActual", nuevoPlanta, "actualizadoEn", ahora);
                 transaction.set(movimiento.stockRef(), movimiento.stock());
-                Kardex kardex = new Kardex(null, movimiento.productoId(), TipoMovimiento.SALIDA,
-                        movimiento.cantidad(), movimiento.anterior(), nuevoPlanta,
-                        motivo == null ? "CARGA A VEHICULO" : motivo, null);
-                transaction.set(firestore.collection(Colecciones.KARDEX).document(), kardex);
+                String detalle = motivo == null ? "CARGA A VEHICULO" : motivo;
+                Kardex salida = crearKardex("transferencia-salida:" + operacionId, movimiento.productoId(),
+                        TipoMovimiento.TRANSFERENCIA_SALIDA, movimiento.cantidad(), "ALMACEN_PRINCIPAL",
+                        "ALMACEN_PRINCIPAL", null, null, movimiento.anterior(), 0, nuevoPlanta, 0, detalle, ahora);
+                completarTransferencia(salida, operacionId, "ALMACEN_PRINCIPAL", "ALMACEN_PRINCIPAL", "MOTO", vehiculoId, usuarioResponsableId);
+                Kardex entrada = crearKardex("transferencia-entrada:" + operacionId, movimiento.productoId(),
+                        TipoMovimiento.TRANSFERENCIA_ENTRADA, movimiento.cantidad(), "MOTO", vehiculoId,
+                        vehiculoId, repartidorId, movimiento.stock().getStockFisico() - movimiento.cantidad(),
+                        movimiento.stock().getReservado(), movimiento.stock().getStockFisico(),
+                        movimiento.stock().getReservado(), detalle, ahora);
+                completarTransferencia(entrada, operacionId, "ALMACEN_PRINCIPAL", "ALMACEN_PRINCIPAL", "MOTO", vehiculoId, usuarioResponsableId);
+                transaction.set(firestore.collection(Colecciones.KARDEX).document(salida.getId()), salida);
+                transaction.set(firestore.collection(Colecciones.KARDEX).document(entrada.getId()), entrada);
                 MovimientoInventarioVehiculo registro = crearMovimiento(operacionId, vehiculoId, repartidorId,
                         movimiento.productoId(), movimiento.cantidad(), motivo, usuarioResponsableId,
                         TipoMovimientoVehiculo.CARGA_PLANTA);
+                registro.setVehiculoOrigenId("ALMACEN_PRINCIPAL"); registro.setVehiculoDestinoId(vehiculoId);
                 transaction.set(firestore.collection(Colecciones.MOVIMIENTOS_INVENTARIO_VEHICULOS)
                         .document(registro.getId()), registro);
             }
@@ -1161,6 +1324,7 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
             }
             if (cantidades == null || cantidades.isEmpty()) throw new IllegalArgumentException("Indica productos para devolver.");
             java.util.List<MovimientoDevolucion> cambios = new java.util.ArrayList<>();
+            java.util.List<Kardex> saldosIniciales = new java.util.ArrayList<>();
             for (var entrada : cantidades.entrySet()) {
                 int cantidad = entrada.getValue() == null ? 0 : entrada.getValue();
                 if (cantidad <= 0) throw new IllegalArgumentException("La cantidad debe ser mayor que cero.");
@@ -1175,22 +1339,42 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 Inventario planta = plantaDoc.toObject(Inventario.class);
                 if (planta == null) throw new IllegalStateException("No se pudo leer inventario de planta.");
                 stock.setId(stockSnapshot.getId());
+                Kardex inicialMoto = saldoInicialSiFalta(transaction, "MOTO", vehiculoId, vehiculoId, repartidorId,
+                        productoId, stock.getStockFisico(), stock.getReservado(), new Date());
+                if (inicialMoto != null) saldosIniciales.add(inicialMoto);
+                Kardex inicialPlanta = saldoInicialSiFalta(transaction, "ALMACEN_PRINCIPAL", "ALMACEN_PRINCIPAL",
+                        null, null, productoId, planta.getStockActual(), 0, new Date());
+                if (inicialPlanta != null) saldosIniciales.add(inicialPlanta);
                 cambios.add(new MovimientoDevolucion(stockSnapshot.getReference(), plantaDoc.getReference(), stock, planta,
                         productoId, cantidad, planta.getStockActual()));
             }
+            for (Kardex inicial : saldosIniciales) transaction.set(firestore.collection(Colecciones.KARDEX).document(inicial.getId()), inicial);
             for (MovimientoDevolucion cambio : cambios) {
+                int fisicoMotoAntes = cambio.stock().getStockFisico();
+                int reservadoMotoAntes = cambio.stock().getReservado();
+                int fisicoPlantaAntes = cambio.stockPlanta().getStockActual();
                 cambio.stock().setCargado(cambio.stock().getCargado() - cambio.cantidad());
                 cambio.stock().setActualizadoEn(new Date());
                 transaction.set(cambio.stockRef(), cambio.stock());
                 int nuevo = cambio.stockPlanta().getStockActual() + cambio.cantidad();
                 transaction.update(cambio.plantaRef(), "stockActual", nuevo, "actualizadoEn", new Date());
-                Kardex kardex = new Kardex(null, cambio.productoId(), TipoMovimiento.ENTRADA, cambio.cantidad(),
-                        cambio.stockPlanta().getStockActual(), nuevo, motivo == null ? "DEVOLUCION VEHICULO" : motivo, null);
-                transaction.set(firestore.collection(Colecciones.KARDEX).document(), kardex);
+                Date ahora = new Date(); String detalle = motivo == null ? "DEVOLUCION VEHICULO" : motivo;
+                Kardex salida = crearKardex("transferencia-salida:" + operacionId, cambio.productoId(),
+                        TipoMovimiento.TRANSFERENCIA_SALIDA, cambio.cantidad(), "MOTO", vehiculoId, vehiculoId,
+                        repartidorId, fisicoMotoAntes, reservadoMotoAntes, cambio.stock().getStockFisico(),
+                        reservadoMotoAntes, detalle, ahora);
+                completarTransferencia(salida, operacionId, "MOTO", vehiculoId, "ALMACEN_PRINCIPAL", "ALMACEN_PRINCIPAL", usuarioResponsableId);
+                Kardex entrada = crearKardex("transferencia-entrada:" + operacionId, cambio.productoId(),
+                        TipoMovimiento.TRANSFERENCIA_ENTRADA, cambio.cantidad(), "ALMACEN_PRINCIPAL",
+                        "ALMACEN_PRINCIPAL", null, null, fisicoPlantaAntes, 0, nuevo, 0, detalle, ahora);
+                completarTransferencia(entrada, operacionId, "MOTO", vehiculoId, "ALMACEN_PRINCIPAL", "ALMACEN_PRINCIPAL", usuarioResponsableId);
+                transaction.set(firestore.collection(Colecciones.KARDEX).document(salida.getId()), salida);
+                transaction.set(firestore.collection(Colecciones.KARDEX).document(entrada.getId()), entrada);
                 MovimientoInventarioVehiculo registro = crearMovimiento(operacionId, vehiculoId, repartidorId,
                         cambio.productoId(), cambio.cantidad(), motivo, usuarioResponsableId,
                         TipoMovimientoVehiculo.DEVOLUCION);
                 registro.setVehiculoOrigenId(vehiculoId);
+                registro.setVehiculoDestinoId("ALMACEN_PRINCIPAL");
                 transaction.set(firestore.collection(Colecciones.MOVIMIENTOS_INVENTARIO_VEHICULOS).document(registro.getId()), registro);
             }
             transaction.set(operacionRef, java.util.Map.of("tipo", "DEVOLUCION_PLANTA", "vehiculoId", vehiculoId,
@@ -1209,6 +1393,53 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
         movimiento.setTipoMovimiento(tipo); movimiento.setCantidad(cantidad); movimiento.setMotivo(motivo);
         movimiento.setUsuarioResponsableId(usuario);
         return movimiento;
+    }
+
+    private Kardex saldoInicialSiFalta(Transaction transaction, String ubicacionTipo, String ubicacionId,
+            String vehiculoId, String repartidorId, String productoId, int fisico, int reservado, Date ahora)
+            throws Exception {
+        String id = kardexId("saldo-inicial", ubicacionTipo + "|" + ubicacionId, productoId);
+        DocumentReference ref = firestore.collection(Colecciones.KARDEX).document(id);
+        if (transaction.get(ref).get().exists()) return null;
+        Kardex inicial = crearKardex("saldo-inicial", productoId, TipoMovimiento.SALDO_INICIAL, 0,
+                ubicacionTipo, ubicacionId, vehiculoId, repartidorId, fisico, reservado,
+                fisico, reservado, "Saldo inicial verificado al iniciar el kardex", ahora);
+        inicial.setId(id);
+        inicial.setReferenciaTipo("SALDO_INICIAL");
+        inicial.setReferenciaId(ubicacionTipo + ":" + ubicacionId + ":" + productoId);
+        return inicial;
+    }
+
+    private Kardex crearKardex(String operacionId, String productoId, TipoMovimiento tipo, int cantidad,
+            String ubicacionTipo, String ubicacionId, String vehiculoId, String repartidorId,
+            int fisicoAnterior, int reservadoAnterior, int fisicoNuevo, int reservadoNuevo,
+            String motivo, Date ahora) {
+        Kardex item = new Kardex();
+        item.setId(kardexId(operacionId, ubicacionTipo + "|" + ubicacionId, productoId));
+        item.setProductoId(productoId); item.setTipoMovimiento(tipo); item.setCantidad(cantidad);
+        item.setUbicacionTipo(ubicacionTipo); item.setUbicacionId(ubicacionId);
+        item.setVehiculoId(vehiculoId); item.setRepartidorId(repartidorId);
+        item.setStockAnterior(fisicoAnterior); item.setStockNuevo(fisicoNuevo);
+        item.setStockFisicoAnterior(fisicoAnterior); item.setStockFisicoNuevo(fisicoNuevo);
+        item.setReservadoAnterior(reservadoAnterior); item.setReservadoNuevo(reservadoNuevo);
+        item.setDisponibleAnterior(fisicoAnterior - reservadoAnterior);
+        item.setDisponibleNuevo(fisicoNuevo - reservadoNuevo);
+        item.setMotivo(motivo); item.setCreadoEn(ahora); item.setOperacionId(operacionId);
+        return item;
+    }
+
+    private void completarTransferencia(Kardex item, String transferenciaId, String origenTipo,
+            String origenId, String destinoTipo, String destinoId, String responsableId) {
+        item.setTransferenciaId(transferenciaId); item.setReferenciaTipo("TRANSFERENCIA");
+        item.setReferenciaId(transferenciaId); item.setOperacionId(transferenciaId);
+        item.setOrigenTipo(origenTipo); item.setOrigenId(origenId);
+        item.setDestinoTipo(destinoTipo); item.setDestinoId(destinoId);
+        item.setResponsableId(responsableId);
+    }
+
+    private String kardexId(String operacionId, String ubicacion, String productoId) {
+        return UUID.nameUUIDFromBytes((operacionId + "|" + ubicacion + "|" + productoId)
+                .getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     /** Resuelve el mismo registro incluso si una versión anterior usó un ID de documento distinto. */

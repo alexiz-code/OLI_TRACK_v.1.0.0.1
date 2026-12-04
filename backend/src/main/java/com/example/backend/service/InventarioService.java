@@ -72,6 +72,22 @@ public class InventarioService {
         return kardexRepository.findByProductoId(productoId).map(mapper::toDTO);
     }
 
+    public Flux<KardexDTO.Response> consultarKardex(java.time.Instant desde, java.time.Instant hasta,
+            String productoId, String ubicacionTipo, String ubicacionId, String tipoMovimiento) {
+        return kardexRepository.findAll()
+                .filter(item -> desde == null || (item.getCreadoEn() != null && !item.getCreadoEn().toInstant().isBefore(desde)))
+                .filter(item -> hasta == null || (item.getCreadoEn() != null && !item.getCreadoEn().toInstant().isAfter(hasta)))
+                .filter(item -> productoId == null || productoId.isBlank() || productoId.equals(item.getProductoId()))
+                .filter(item -> ubicacionTipo == null || ubicacionTipo.isBlank() || ubicacionTipo.equals(item.getUbicacionTipo()))
+                .filter(item -> ubicacionId == null || ubicacionId.isBlank() || ubicacionId.equals(item.getUbicacionId())
+                        || ubicacionId.equals(item.getVehiculoId()))
+                .filter(item -> tipoMovimiento == null || tipoMovimiento.isBlank()
+                        || tipoMovimiento.equals(item.getTipoMovimiento() == null ? null : item.getTipoMovimiento().name()))
+                .sort((a, b) -> java.util.Comparator.nullsLast(java.util.Date::compareTo)
+                        .reversed().compare(a.getCreadoEn(), b.getCreadoEn()))
+                .map(mapper::toDTO);
+    }
+
     /**
      * Aplica un movimiento de stock y dej a una línea de Kardex con el detalle
      * (stock anterior, stock nuevo, motivo). Es la única forma correcta de
@@ -82,7 +98,7 @@ public class InventarioService {
             return Mono.error(new OperacionInvalidaException("La cantidad debe ser mayor que cero"));
         }
         return inventarioRepository.aplicarMovimientoManual(
-                        inventarioId, request.getTipo(), request.getCantidad(), request.getMotivo())
+                        inventarioId, request.getTipo(), request.getCantidad(), request.getMotivo(), request.getOperacionId())
                 .onErrorMap(error -> error instanceof IllegalStateException
                                 || error instanceof ArithmeticException,
                         error -> error instanceof ArithmeticException

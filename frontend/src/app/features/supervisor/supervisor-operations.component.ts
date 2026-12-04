@@ -8,7 +8,7 @@ import { AyacuchoMapComponent } from '../../shared/components/map/ayacucho-map.c
 import { IncidenciasChartsComponent } from '../../shared/components/incidencias-charts.component';
 import { PedidoEvidenciaComponent } from '../../shared/components/pedido-evidencia.component';
 import { PedidoAsignacionModalComponent } from '../../shared/components/pedido-asignacion-modal.component';
-import { PedidoRepartidorModalComponent } from '../../shared/components/pedido-repartidor-modal.component';
+import { KardexConsultaComponent } from '../../shared/components/kardex-consulta.component';
 import { StockVehiculoModalComponent } from '../../shared/components/stock-vehiculo-modal.component';
 import { AdminVehiclesComponent } from '../admin/admin-vehicles.component';
 import { EntregaParcialResolucionComponent } from '../../shared/components/entrega-parcial-resolucion.component';
@@ -25,6 +25,7 @@ type Vista =
   | 'ALERTAS'
   | 'MAPA'
   | 'FLOTA'
+  | 'KARDEX'
   | 'REPORTES';
 
 @Component({
@@ -39,7 +40,7 @@ type Vista =
     IncidenciasChartsComponent,
     PedidoEvidenciaComponent,
     PedidoAsignacionModalComponent,
-    PedidoRepartidorModalComponent,
+    KardexConsultaComponent,
     StockVehiculoModalComponent,
     AdminVehiclesComponent,
     EntregaParcialResolucionComponent
@@ -134,7 +135,6 @@ export class SupervisorOperationsComponent implements OnInit {
   readonly vehiculoParaStock = signal<any | null>(null);
   readonly modoTransferencia = signal<'CARGA'|'DEVOLUCION'>('CARGA');
   readonly clienteParaAsignar = signal<Cliente | null>(null);
-  readonly pedidoParaRepartidor = signal<Pedido | null>(null);
 
   observacionesRechazo = '';
 
@@ -143,12 +143,7 @@ export class SupervisorOperationsComponent implements OnInit {
   // REASIGNACIÓN
   // ============================================================
 
-  readonly pedidoReasignar =
-    signal<Pedido | null>(null);
-
   readonly pedidoEnProceso = signal<string | null>(null);
-
-  nuevoRepartidorId = '';
 
 
   // ============================================================
@@ -258,6 +253,10 @@ export class SupervisorOperationsComponent implements OnInit {
     return this.service.nombreRepartidorVisible(repartidorId);
   }
 
+  placaEntrega(repartidorId: string): string {
+    return this.service.repartidores().find(item => item.id === repartidorId)?.placaVehiculo ?? 'Sin placa';
+  }
+
   seleccionarCliente(cliente: Cliente): void {
     this.selectedClienteId.set(cliente.id);
   }
@@ -280,15 +279,6 @@ export class SupervisorOperationsComponent implements OnInit {
 
   usuarioDeCliente(cliente: Cliente): string {
     return this.service.users().find(usuario => usuario.id === cliente.usuarioId)?.nombre ?? '';
-  }
-
-  pedidoCreadoEnMapa(pedido: Pedido): void {
-    this.pedidoParaRepartidor.set(pedido);
-  }
-
-  async asignacionConfirmada(): Promise<void> {
-    this.pedidoParaRepartidor.set(null);
-    await Promise.all([this.service.reloadPedidosAdmin(), this.service.reloadRepartidores()]);
   }
 
 
@@ -431,94 +421,5 @@ export class SupervisorOperationsComponent implements OnInit {
   // ============================================================
   // ABRIR REASIGNACIÓN
   // ============================================================
-
-  async abrirReasignacion(
-    p: Pedido
-  ): Promise<void> {
-
-    this.nuevoRepartidorId = '';
-
-    try {
-      await this.service.reloadRepartidoresDisponibles();
-      this.pedidoReasignar.set(p);
-    } catch (error) {
-      this.service.triggerToast(
-        'ERROR',
-        'No se pudo cargar la lista de repartidores',
-        this.service.mensajeError(
-          error,
-          'Inténtalo de nuevo en unos momentos.'
-        )
-      );
-    }
-
-  }
-
-  async recargarRepartidoresDisponibles(): Promise<void> {
-    try {
-      await this.service.reloadRepartidoresDisponibles();
-    } catch (error) {
-      this.service.triggerToast(
-        'ERROR',
-        'No se pudo actualizar la lista',
-        this.service.mensajeError(
-          error,
-          'Inténtalo de nuevo en unos momentos.'
-        )
-      );
-    }
-  }
-
-
-  // ============================================================
-  // CONFIRMAR REASIGNACIÓN
-  // ============================================================
-
-  async confirmarReasignacion(): Promise<void> {
-
-    const p = this.pedidoReasignar();
-
-    if (
-      !p ||
-      !this.nuevoRepartidorId ||
-      this.pedidoEnProceso() === p.id
-    ) {
-      return;
-    }
-
-    this.pedidoEnProceso.set(p.id);
-
-    try {
-      if (p.repartidorId) {
-        await this.service.reasignarRepartidor(
-          p.id,
-          this.nuevoRepartidorId
-        );
-      } else {
-        await this.service.asignarRepartidor(
-          p.id,
-          this.nuevoRepartidorId
-        );
-      }
-
-      this.pedidoReasignar.set(null);
-      this.nuevoRepartidorId = '';
-      await this.cargarBandeja();
-    } catch (error) {
-      this.service.triggerToast(
-        'ERROR',
-        p.repartidorId
-          ? 'No se pudo reasignar el pedido'
-          : 'No se pudo asignar el pedido',
-        this.service.mensajeError(
-          error,
-          'Verifica que el repartidor siga disponible e inténtalo de nuevo.'
-        )
-      );
-    } finally {
-      this.pedidoEnProceso.set(null);
-    }
-
-  }
 
 }

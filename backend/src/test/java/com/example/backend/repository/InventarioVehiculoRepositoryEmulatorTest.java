@@ -19,6 +19,7 @@ import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @EnabledIfSystemProperty(named = "firestore.emulator.host", matches = ".+")
@@ -63,8 +64,18 @@ class InventarioVehiculoRepositoryEmulatorTest {
         assertEquals(0, entregado.getReservado());
         assertEquals(3, entregado.getEntregado());
         assertEquals(7, entregado.getStockFisico());
-        assertEquals(1, firestore.collection(Colecciones.KARDEX)
-                .whereEqualTo("productoId", product).get().get().size());
+        var movimientosKardex = firestore.collection(Colecciones.KARDEX)
+                .whereEqualTo("productoId", product).get().get().getDocuments();
+        assertEquals(3, movimientosKardex.size());
+        assertEquals(1, movimientosKardex.stream().filter(doc -> "SALDO_INICIAL".equals(doc.getString("tipoMovimiento"))).count());
+        var reservaKardex = movimientosKardex.stream().filter(doc -> "RESERVA".equals(doc.getString("tipoMovimiento"))).findFirst().orElseThrow();
+        assertEquals(10L, reservaKardex.getLong("stockFisicoAnterior"));
+        assertEquals(0L, reservaKardex.getLong("reservadoAnterior"));
+        assertEquals(3L, reservaKardex.getLong("reservadoNuevo"));
+        var entregaKardex = movimientosKardex.stream().filter(doc -> "SALIDA".equals(doc.getString("tipoMovimiento"))).findFirst().orElseThrow();
+        assertEquals(10L, entregaKardex.getLong("stockFisicoAnterior"));
+        assertEquals(7L, entregaKardex.getLong("stockFisicoNuevo"));
+        assertEquals("MOTO", entregaKardex.getString("ubicacionTipo"));
         assertEquals(1, firestore.collection(Colecciones.MOVIMIENTOS_INVENTARIO_VEHICULOS)
                 .whereEqualTo("productoId", product).get().get().size());
     }
@@ -149,6 +160,39 @@ class InventarioVehiculoRepositoryEmulatorTest {
         assertEquals(4, leerStock(inventory).getStockFisico());
         assertEquals(10, firestore.collection(Colecciones.INVENTARIOS).document("plant-load-cap-" + suffix)
                 .get().get().getLong("stockActual"));
+    }
+
+    @Test
+    void cargaYDevolucionRegistranAmbosLadosDelKardexConUnaTransferenciaComun() throws Exception {
+        String vehicle = "veh-kardex-transfer-" + suffix, product = "prod-kardex-transfer-" + suffix;
+        String plantInventory = "plant-kardex-transfer-" + suffix;
+        firestore.collection(Colecciones.VEHICULOS).document(vehicle).set(Map.of("activo", true)).get();
+        firestore.collection(Colecciones.INVENTARIOS).document(plantInventory).set(Map.of(
+                "productoId", product, "stockActual", 40, "stockMinimo", 0, "stockMaximo", 100)).get();
+
+        repository.cargarDesdePlanta("transfer-load-" + suffix, vehicle, "driver-" + suffix,
+                Map.of(product, 12), "Carga comprobada", "admin-" + suffix).block();
+        assertEquals(28L, firestore.collection(Colecciones.INVENTARIOS).document(plantInventory).get().get().getLong("stockActual"));
+        assertEquals(12, leerStock(vehicle + "_" + product).getStockFisico());
+
+        repository.devolverAPlanta("transfer-return-" + suffix, vehicle, "driver-" + suffix,
+                Map.of(product, 5), "Devolución comprobada", "admin-" + suffix).block();
+        assertEquals(33L, firestore.collection(Colecciones.INVENTARIOS).document(plantInventory).get().get().getLong("stockActual"));
+        assertEquals(7, leerStock(vehicle + "_" + product).getStockFisico());
+
+        var ledger = firestore.collection(Colecciones.KARDEX).whereEqualTo("productoId", product).get().get().getDocuments();
+        var load = ledger.stream().filter(doc -> ("transfer-load-" + suffix).equals(doc.getString("transferenciaId"))).toList();
+        var returned = ledger.stream().filter(doc -> ("transfer-return-" + suffix).equals(doc.getString("transferenciaId"))).toList();
+        assertEquals(2, load.size());
+        assertEquals(2, returned.size());
+        assertTrue(load.stream().anyMatch(doc -> "ALMACEN_PRINCIPAL".equals(doc.getString("ubicacionTipo"))
+                && "TRANSFERENCIA_SALIDA".equals(doc.getString("tipoMovimiento"))));
+        assertTrue(load.stream().anyMatch(doc -> "MOTO".equals(doc.getString("ubicacionTipo"))
+                && "TRANSFERENCIA_ENTRADA".equals(doc.getString("tipoMovimiento"))));
+        assertTrue(returned.stream().anyMatch(doc -> "MOTO".equals(doc.getString("ubicacionTipo"))
+                && "TRANSFERENCIA_SALIDA".equals(doc.getString("tipoMovimiento"))));
+        assertTrue(returned.stream().anyMatch(doc -> "ALMACEN_PRINCIPAL".equals(doc.getString("ubicacionTipo"))
+                && "TRANSFERENCIA_ENTRADA".equals(doc.getString("tipoMovimiento"))));
     }
 
     private CompletableFuture<Boolean> intentarReservar(String order, String vehicle, String product) {

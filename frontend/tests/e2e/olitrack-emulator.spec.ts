@@ -8,6 +8,7 @@ type Seed = {
   testPassword: string;
   users: {
     admin: { id: string; email: string };
+    supervisor: { id: string; email: string };
     clients: { id: string; clienteId: string; email: string }[];
     drivers: { userId: string; repartidorId: string; vehiculoId: string; email: string }[];
   };
@@ -107,6 +108,7 @@ async function loadAdminOrder(request: APIRequestContext) {
 }
 
 test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 500', async ({ page, browser, request }) => {
+  test.setTimeout(180_000);
   await createFiftyBagOrder(page);
   const { order, adminToken } = await loadAdminOrder(request);
   const quantities = order.entregasParciales.map((delivery: any) => delivery.productos[0].cantidadAsignada).sort((a: number, b: number) => a - b);
@@ -134,14 +136,22 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
     expect(delivery.productos[0].cantidadAsignada).toBe(seed.vehicleQuantities[driverIndex]);
     const driverPage = await browser.newPage({ permissions: ['geolocation'], geolocation: { latitude: -13.1588, longitude: -74.2239 } });
     await driverPage.setViewportSize({ width: 390, height: 844 });
+    const driverToken = await signIn(request, driver!.email);
+    await expect.poll(async () => {
+      const assigned = await apiGet(request, '/pedidos/mis-entregas', driverToken);
+      return assigned.some((pedido: any) => pedido.entregasParciales?.some((part: any) => part.id === delivery.id));
+    }).toBeTruthy();
     await login(driverPage, driver!.email);
     await expectNoHorizontalPageOverflow(driverPage);
-    await expect(driverPage.getByText('Bolsa E2E 5 kg', { exact: true })).toBeVisible();
+    await expect(driverPage.getByText('Bolsa E2E 5 kg', { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(driverPage.getByText(new RegExp(`${delivery.productos[0].cantidadAsignada} asignadas`))).toBeVisible({ timeout: 15_000 });
     await expect(driverPage.getByText(new RegExp(`${delivery.productos[0].cantidadAsignada} unidades`))).toBeVisible();
     expect(delivery.estado).toBe('EN_CAMINO');
     if (delivery === order.entregasParciales[0]) {
       await driverPage.getByRole('button', { name: 'Reportar incidencia' }).click();
-      await driverPage.getByPlaceholder('Describe brevemente qué ocurrió').fill('Incidencia E2E de verificación de la dirección.');
+      const incidenceDescription = driverPage.getByPlaceholder(/Describe brevemente/);
+      await expect(incidenceDescription).toBeVisible();
+      await incidenceDescription.fill('Incidencia E2E de verificación de la dirección.');
       await driverPage.getByRole('button', { name: 'Enviar reporte' }).click();
     }
     await driverPage.getByRole('button', { name: 'Marcar llegada' }).click();
@@ -150,7 +160,6 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
       const persisted = await apiGet(request, '/pedidos', adminToken);
       return persisted[0].entregasParciales.find((part: any) => part.id === delivery.id)?.estado;
     }).toBe('ENTREGADA');
-    const driverToken = await signIn(request, driver!.email);
     const confirmarOtraVez = () => request.patch(
       `${apiOrigin}/pedidos/${order.id}/entregas/${delivery.id}/confirmar`,
       { headers: { authorization: `Bearer ${driverToken}` } },
@@ -207,6 +216,14 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
     && [...deliveryIds].some(id => move.fields.operacionId.stringValue.startsWith(`${id}_entrega_`)));
   expect(deliveryMoves).toHaveLength(2);
   expect(deliveryMoves.reduce((sum: number, move: any) => sum + Number(move.fields.cantidad.integerValue), 0)).toBe(50);
+  const kardexMoves = await firestoreCollection(request, 'kardex');
+  const orderKardex = kardexMoves.filter((move: any) => move.fields.pedidoId?.stringValue === order.id);
+  expect(orderKardex.filter((move: any) => move.fields.tipoMovimiento?.stringValue === 'RESERVA')).toHaveLength(2);
+  expect(orderKardex.filter((move: any) => move.fields.tipoMovimiento?.stringValue === 'SALIDA')).toHaveLength(2);
+  expect(orderKardex.filter((move: any) => move.fields.tipoMovimiento?.stringValue === 'RESERVA')
+    .map((move: any) => Number(move.fields.cantidad.integerValue)).sort((a: number, b: number) => a - b)).toEqual([20, 30]);
+  expect(orderKardex.filter((move: any) => move.fields.tipoMovimiento?.stringValue === 'SALIDA')
+    .map((move: any) => Number(move.fields.cantidad.integerValue)).sort((a: number, b: number) => a - b)).toEqual([20, 30]);
   const plantStock = await apiGet(request, `/inventario/producto/${seed.product.id}`, adminToken);
   expect(plantStock.stockActual).toBe(50);
   const kardex = await apiGet(request, `/inventario/producto/${seed.product.id}/kardex`, adminToken);
@@ -236,6 +253,29 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
   await expect(supervisorPage.getByText('Bandeja de Despacho y Supervisión')).toBeVisible();
   await expect(supervisorPage.getByText(/Reparto compartido · 2 motos/)).toBeVisible();
   await supervisorPage.close();
+});
+
+test('administrador y supervisor crean pedidos rápidos con asignación automática y sin endpoints manuales', async ({ request }) => {
+  for (const user of [seed.users.admin, seed.users.supervisor]) {
+    const token = await signIn(request, user.email);
+    const response = await request.post(`${apiOrigin}/pedidos/rapido/${seed.users.clients[0].clienteId}`, {
+      headers: { authorization: `Bearer ${token}` },
+      data: {
+        direccionEntrega: `Pedido ${user.email}, Ayacucho`,
+        ubicacionEntrega: { latitud: -13.1588, longitud: -74.2239 },
+        metodoPago: 'EFECTIVO',
+        productos: [{ productoId: seed.product.id, cantidad: 2 }],
+      },
+    });
+    expect(response.status(), await response.text()).toBe(201);
+    const created = await response.json();
+    expect(created.estadoAsignacion).toBeTruthy();
+    expect(created.modalidadReparto === 'MULTIPLE' || created.repartidorId || created.entregasParciales?.length).toBeTruthy();
+    const manualAssign = await request.patch(`${apiOrigin}/pedidos/${created.id}/repartidor`, {
+      headers: { authorization: `Bearer ${token}` }, data: { repartidorId: seed.users.drivers[0].repartidorId },
+    });
+    expect([404, 405]).toContain(manualAssign.status());
+  }
 });
 
 test('pedido en efectivo 21 unidades muestra GPS y cobro de cada moto, sin acceso a la ruta ajena', async ({ page, browser, request }) => {
@@ -333,10 +373,10 @@ test('entrega fallida e incidencia desde el repartidor; pérdida confirmada y au
   expect(unauthorizedConfirm.status(), await unauthorizedConfirm.text()).toBe(403);
 
   await page.getByRole('button', { name: 'Reportar incidencia' }).click();
-  await page.getByPlaceholder('Describe brevemente qué ocurrió').fill('Producto con daño visible durante la entrega de prueba.');
+  await page.getByPlaceholder(/Describe brevemente/).fill('Producto con daño visible durante la entrega de prueba.');
   await page.getByRole('button', { name: 'Enviar reporte' }).click();
   await page.getByRole('button', { name: 'No se pudo entregar' }).click();
-  await page.getByPlaceholder('¿Qué ocurrió? (cliente ausente, dirección incorrecta, etc.)').fill('Producto dañado; queda en custodia hasta evaluación.');
+  await page.getByPlaceholder(/ocurri.*cliente ausente/i).fill('Producto dañado; queda en custodia hasta evaluación.');
   await page.getByRole('button', { name: 'Registrar', exact: true }).click();
   await expect(page.getByText('FALLIDA', { exact: true })).toBeVisible();
 
@@ -353,7 +393,7 @@ test('entrega fallida e incidencia desde el repartidor; pérdida confirmada y au
   await adminPage.getByRole('button', { name: 'Resolver entrega fallida' }).click();
   const dialog = adminPage.getByRole('dialog');
   await dialog.locator('select').selectOption('REGISTRAR_PERDIDA_O_DANO');
-  await dialog.getByPlaceholder('Describe qué ocurrió y quién verificó el producto').fill('Pérdida/daño confirmada físicamente para la prueba local.');
+  await dialog.getByPlaceholder(/Describe .*ocurri.*verific.*producto/i).fill('Pérdida/daño confirmada físicamente para la prueba local.');
   await dialog.getByRole('checkbox').check();
   await dialog.getByRole('button', { name: 'Confirmar resolución' }).click();
 

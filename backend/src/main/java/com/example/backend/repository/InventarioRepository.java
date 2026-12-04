@@ -48,6 +48,7 @@ public class InventarioRepository extends FirestoreRepository<Inventario> {
             }
 
             List<MovimientoPendiente> movimientos = new ArrayList<>();
+            List<Kardex> saldosIniciales = new ArrayList<>();
             for (Map.Entry<String, Integer> entrada : cantidades.entrySet()) {
                 String productoId = entrada.getKey();
                 int cantidad = entrada.getValue();
@@ -80,9 +81,13 @@ public class InventarioRepository extends FirestoreRepository<Inventario> {
                 }
                 movimientos.add(new MovimientoPendiente(documento.getReference(), productoId,
                         cantidad, anterior, nuevo));
+                Kardex inicial = saldoInicial(transaction, productoId, anterior);
+                if (inicial != null) saldosIniciales.add(inicial);
             }
 
             // Todas las lecturas ocurren antes de escribir, como exige Firestore.
+            for (Kardex inicial : saldosIniciales) transaction.set(
+                    firestore.collection(Colecciones.KARDEX).document(inicial.getId()), inicial);
             for (MovimientoPendiente movimiento : movimientos) {
                 transaction.update(movimiento.inventarioRef(), Map.of(
                         "stockActual", movimiento.stockNuevo(),
@@ -90,13 +95,20 @@ public class InventarioRepository extends FirestoreRepository<Inventario> {
                 ));
 
                 Kardex kardex = new Kardex();
+                kardex.setId(kardexId(operacionId, "ALMACEN_PRINCIPAL", movimiento.productoId()));
                 kardex.setProductoId(movimiento.productoId());
                 kardex.setTipoMovimiento(descontar ? TipoMovimiento.SALIDA : TipoMovimiento.ENTRADA);
                 kardex.setCantidad(movimiento.cantidad());
                 kardex.setStockAnterior(movimiento.stockAnterior());
                 kardex.setStockNuevo(movimiento.stockNuevo());
                 kardex.setMotivo(motivo);
-                transaction.set(firestore.collection(Colecciones.KARDEX).document(), kardex);
+                kardex.setUbicacionTipo("ALMACEN_PRINCIPAL"); kardex.setUbicacionId("ALMACEN_PRINCIPAL");
+                kardex.setStockFisicoAnterior(movimiento.stockAnterior()); kardex.setStockFisicoNuevo(movimiento.stockNuevo());
+                kardex.setDisponibleAnterior(movimiento.stockAnterior()); kardex.setDisponibleNuevo(movimiento.stockNuevo());
+                kardex.setReferenciaTipo("PEDIDO"); kardex.setReferenciaId(operacionId);
+                kardex.setPedidoId(operacionId.replaceFirst("^(reserva-|reposicion-)", ""));
+                kardex.setOperacionId(operacionId); kardex.setCreadoEn(new Date());
+                transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
             }
             transaction.set(operacionRef, Map.of(
                     "tipo", descontar ? "RESERVA" : "REPOSICION",
@@ -120,6 +132,7 @@ public class InventarioRepository extends FirestoreRepository<Inventario> {
             DocumentSnapshot reposicion = transaction.get(reposicionRef).get();
             if (!reserva.exists() || !"RESERVA".equals(reserva.getString("tipo")) || reposicion.exists()) return null;
             List<MovimientoPendiente> movimientos = new ArrayList<>();
+            List<Kardex> saldosIniciales = new ArrayList<>();
             for (Map.Entry<String, Integer> entrada : cantidades.entrySet()) {
                 if (entrada.getValue() == null || entrada.getValue() <= 0) {
                     throw new IllegalArgumentException("La cantidad de compensación debe ser positiva.");
@@ -134,8 +147,12 @@ public class InventarioRepository extends FirestoreRepository<Inventario> {
                 int anterior = inventario.getStockActual();
                 movimientos.add(new MovimientoPendiente(documento.getReference(), entrada.getKey(),
                         entrada.getValue(), anterior, Math.addExact(anterior, entrada.getValue())));
+                Kardex inicial = saldoInicial(transaction, entrada.getKey(), anterior);
+                if (inicial != null) saldosIniciales.add(inicial);
             }
             Date ahora = new Date();
+            for (Kardex inicial : saldosIniciales) transaction.set(
+                    firestore.collection(Colecciones.KARDEX).document(inicial.getId()), inicial);
             for (MovimientoPendiente movimiento : movimientos) {
                 transaction.update(movimiento.inventarioRef(), Map.of(
                         "stockActual", movimiento.stockNuevo(), "actualizadoEn", ahora));
@@ -147,6 +164,11 @@ public class InventarioRepository extends FirestoreRepository<Inventario> {
                 kardex.setStockAnterior(movimiento.stockAnterior());
                 kardex.setStockNuevo(movimiento.stockNuevo());
                 kardex.setMotivo("COMPENSACION DE RESERVA DE PLANTA LEGADA " + pedidoId);
+                kardex.setUbicacionTipo("ALMACEN_PRINCIPAL"); kardex.setUbicacionId("ALMACEN_PRINCIPAL");
+                kardex.setStockFisicoAnterior(movimiento.stockAnterior()); kardex.setStockFisicoNuevo(movimiento.stockNuevo());
+                kardex.setDisponibleAnterior(movimiento.stockAnterior()); kardex.setDisponibleNuevo(movimiento.stockNuevo());
+                kardex.setReferenciaTipo("PEDIDO"); kardex.setReferenciaId(pedidoId); kardex.setPedidoId(pedidoId);
+                kardex.setOperacionId("reposicion-" + pedidoId); kardex.setCreadoEn(ahora);
                 transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
             }
             transaction.set(reposicionRef, Map.of("tipo", "REPOSICION_LEGADA", "pedidoId", pedidoId, "creadoEn", ahora));
@@ -156,7 +178,8 @@ public class InventarioRepository extends FirestoreRepository<Inventario> {
 
     /** Actualiza un movimiento manual sin perder cambios concurrentes sobre el mismo inventario. */
     public Mono<Inventario> aplicarMovimientoManual(String inventarioId, TipoMovimiento tipo,
-                                                     int cantidad, String motivo) {
+                                                     int cantidad, String motivo, String operacionId) {
+        String op = operacionId == null || operacionId.isBlank() ? UUID.randomUUID().toString() : operacionId;
         DocumentReference inventarioRef = collection().document(inventarioId);
         return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
             DocumentSnapshot snapshot = transaction.get(inventarioRef).get();
@@ -167,32 +190,68 @@ public class InventarioRepository extends FirestoreRepository<Inventario> {
             if (inventario == null) {
                 throw new IllegalStateException("No se pudo leer el inventario " + inventarioId);
             }
+            Kardex kardexExistente = null;
+            DocumentReference kardexRef = firestore.collection(Colecciones.KARDEX)
+                    .document(kardexId(op, "ALMACEN_PRINCIPAL", inventario.getProductoId()));
+            DocumentSnapshot movimientoExistente = transaction.get(kardexRef).get();
+            if (movimientoExistente.exists()) return inventario;
             int anterior = inventario.getStockActual();
             int nuevo = switch (tipo) {
                 case ENTRADA -> Math.addExact(anterior, cantidad);
                 case SALIDA -> Math.subtractExact(anterior, cantidad);
                 case AJUSTE -> cantidad;
+                default -> throw new IllegalArgumentException("Este tipo de movimiento no se puede registrar manualmente.");
             };
             if (nuevo < 0) {
                 throw new IllegalStateException("El movimiento dejaría el stock en negativo (actual: "
                         + anterior + ", solicitado: " + cantidad + ")");
             }
 
+            Date ahora = new Date();
+            Kardex inicial = saldoInicial(transaction, inventario.getProductoId(), anterior);
+            if (inicial != null) transaction.set(firestore.collection(Colecciones.KARDEX).document(inicial.getId()), inicial);
             transaction.update(inventarioRef, Map.of(
                     "stockActual", nuevo,
-                    "actualizadoEn", new Date()
+                    "actualizadoEn", ahora
             ));
             Kardex kardex = new Kardex();
+            kardex.setId(kardexRef.getId());
             kardex.setProductoId(inventario.getProductoId());
             kardex.setTipoMovimiento(tipo);
             kardex.setCantidad(cantidad);
             kardex.setStockAnterior(anterior);
             kardex.setStockNuevo(nuevo);
             kardex.setMotivo(motivo);
-            transaction.set(firestore.collection(Colecciones.KARDEX).document(UUID.randomUUID().toString()), kardex);
+            kardex.setUbicacionTipo("ALMACEN_PRINCIPAL"); kardex.setUbicacionId("ALMACEN_PRINCIPAL");
+            kardex.setStockFisicoAnterior(anterior); kardex.setStockFisicoNuevo(nuevo);
+            kardex.setDisponibleAnterior(anterior); kardex.setDisponibleNuevo(nuevo);
+            kardex.setReferenciaTipo("AJUSTE_MANUAL"); kardex.setReferenciaId(op);
+            kardex.setOperacionId(op); kardex.setMotivo(motivo); kardex.setCreadoEn(ahora);
+            transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
             inventario.setStockActual(nuevo);
-            inventario.setActualizadoEn(new Date());
+            inventario.setActualizadoEn(ahora);
             return inventario;
         }));
+    }
+
+    private String kardexId(String operationId, String location, String productId) {
+        return UUID.nameUUIDFromBytes((operationId + "|" + location + "|" + productId)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+    }
+
+    private Kardex saldoInicial(com.google.cloud.firestore.Transaction transaction, String productoId,
+            int stockFisico) throws Exception {
+        String id = kardexId("saldo-inicial", "ALMACEN_PRINCIPAL", productoId);
+        DocumentReference ref = firestore.collection(Colecciones.KARDEX).document(id);
+        if (transaction.get(ref).get().exists()) return null;
+        Kardex inicial = new Kardex();
+        inicial.setId(id); inicial.setProductoId(productoId); inicial.setTipoMovimiento(TipoMovimiento.SALDO_INICIAL);
+        inicial.setCantidad(0); inicial.setStockAnterior(stockFisico); inicial.setStockNuevo(stockFisico);
+        inicial.setStockFisicoAnterior(stockFisico); inicial.setStockFisicoNuevo(stockFisico);
+        inicial.setDisponibleAnterior(stockFisico); inicial.setDisponibleNuevo(stockFisico);
+        inicial.setUbicacionTipo("ALMACEN_PRINCIPAL"); inicial.setUbicacionId("ALMACEN_PRINCIPAL");
+        inicial.setReferenciaTipo("SALDO_INICIAL"); inicial.setReferenciaId("ALMACEN_PRINCIPAL:" + productoId);
+        inicial.setMotivo("Saldo inicial verificado al iniciar el kardex"); inicial.setCreadoEn(new Date());
+        return inicial;
     }
 }

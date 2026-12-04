@@ -24,5 +24,26 @@ public class KardexDTO {
         private int stockNuevo;
         private String motivo;
         private Date creadoEn;
+        private String ubicacionTipo;
+        private String ubicacionId;
+        private String vehiculoId;
+        private String repartidorId;
+        private int stockFisicoAnterior;
+        private int stockFisicoNuevo;
+        private int reservadoAnterior;
+        private int reservadoNuevo;
+        private int disponibleAnterior;
+        private int disponibleNuevo;
+        private String origenTipo;
+        private String origenId;
+        private String destinoTipo;
+        private String destinoId;
+        private String responsableId;
+        private String referenciaTipo;
+        private String referenciaId;
+        private String pedidoId;
+        private String entregaId;
+        private String transferenciaId;
+        private String operacionId;
     }
 }

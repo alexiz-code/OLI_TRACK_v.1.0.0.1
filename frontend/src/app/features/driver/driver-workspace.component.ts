@@ -104,6 +104,10 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
 
   readonly perfilRepartidorFaltante = signal(false);
   readonly vehiculoAsignado = signal<any | null>(null);
+  readonly cargandoVehiculo = signal(true);
+  readonly errorVehiculo = signal('');
+  readonly cargandoEntregas = signal(true);
+  readonly errorEntregas = signal('');
   readonly tieneVehiculoAsignado = computed(() => !!this.vehiculoAsignado()?.id);
   readonly stockVehiculo = signal<any[]>([]);
   readonly misVentas = signal<any[]>([]);
@@ -147,11 +151,7 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
 
 
   async ngOnInit(): Promise<void> {
-
-    await Promise.all([
-      this.service.reloadClientes(),
-      this.service.reloadConfiguracion()
-    ]);
+    await Promise.all([this.service.reloadClientes(), this.service.reloadConfiguracion()]);
 
     try {
       await this.service.iniciarSesionRepartidor();
@@ -161,23 +161,22 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
         return;
       }
       console.error('Error al cargar el perfil del repartidor:', error);
-      this.service.triggerToast(
-        'ERROR',
-        'No se pudo cargar el perfil',
-        this.service.mensajeError(error, 'Intenta recargar la página.')
-      );
+      this.service.triggerToast('ERROR', 'No se pudo cargar el perfil',
+        this.service.mensajeError(error, 'Intenta recargar la página.'));
       return;
     }
 
+    this.cargandoEntregas.set(true);
+    this.errorEntregas.set('');
     try {
       await this.service.reloadMisEntregas();
     } catch (error) {
       console.error('Error al cargar las entregas:', error);
-      this.service.triggerToast(
-        'ERROR',
-        'No se pudieron cargar las entregas',
-        this.service.mensajeError(error, 'Intenta recargar la página.')
-      );
+      this.errorEntregas.set(this.service.mensajeError(error, 'No se pudieron cargar tus entregas.'));
+      this.service.triggerToast('ERROR', 'No se pudieron cargar las entregas',
+        this.service.mensajeError(error, 'Intenta recargar la página.'));
+    } finally {
+      this.cargandoEntregas.set(false);
     }
 
     await this.cargarDatosComerciales();
@@ -186,28 +185,55 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
       const id = this.vehiculoAsignado()?.id;
       if (id) this.service.stockVehiculo(id).then(stock => this.stockVehiculo.set(stock)).catch(() => undefined);
     }, 20000);
-
     await this.actualizarMiPosicion(false);
-
   }
 
   async cargarDatosComerciales(): Promise<void> {
+    this.cargandoVehiculo.set(true);
+    this.errorVehiculo.set('');
+
+    const productosPromise = this.service.reloadProductos();
+    const ventasPromise = this.service.misVentasLibres().then(ventas => this.misVentas.set(ventas));
+    const datosComercialesPromise = Promise.allSettled([productosPromise, ventasPromise]);
+    let vehiculo: any | null = null;
+
     try {
-      await Promise.all([
-        this.service.reloadProductos(),
-        this.service.misVentasLibres().then(ventas => this.misVentas.set(ventas))
-      ]);
       const perfil = this.service.repartidorProfile();
       const vehiculos = await this.service.listarVehiculos();
-      const vehiculo = vehiculos.find(item => item.id === perfil?.vehiculoId)
+      vehiculo = vehiculos.find(item => item.id === perfil?.vehiculoId)
         ?? vehiculos.find(item => !perfil?.vehiculoId && item.repartidorId === perfil?.id)
-        ?? vehiculos.find(item => !perfil?.vehiculoId && perfil?.placaVehiculo && String(item.placa ?? '').trim().toLowerCase() === String(perfil.placaVehiculo).trim().toLowerCase());
-      this.vehiculoAsignado.set(vehiculo ?? null);
-      this.vehiculoAsignado.set(vehiculo ?? null);
-      this.stockVehiculo.set(vehiculo ? await this.service.stockVehiculo(vehiculo.id) : []);
+        ?? vehiculos.find(item => !perfil?.vehiculoId && perfil?.placaVehiculo
+          && String(item.placa ?? '').trim().toLowerCase() === String(perfil.placaVehiculo).trim().toLowerCase())
+        ?? null;
+      this.vehiculoAsignado.set(vehiculo);
     } catch (error) {
-      console.error('No se pudo cargar el inventario y las ventas:', error);
-      this.service.triggerToast('ERROR', 'No se pudo cargar tu inventario', this.service.mensajeError(error, 'Intenta recargar la página.'));
+      console.error('No se pudo consultar el vehículo asignado:', error);
+      this.vehiculoAsignado.set(null);
+      this.errorVehiculo.set(this.service.mensajeError(error,
+        'No se pudo verificar tu vehículo. Intenta recargar la página.'));
+      this.service.triggerToast('ERROR', 'No se pudo cargar tu vehículo', this.errorVehiculo());
+    } finally {
+      this.cargandoVehiculo.set(false);
+    }
+
+    if (vehiculo) {
+      try {
+        this.stockVehiculo.set(await this.service.stockVehiculo(vehiculo.id));
+      } catch (error) {
+        console.error('No se pudo cargar el stock del vehículo:', error);
+        this.service.triggerToast('ERROR', 'No se pudo cargar el stock',
+          this.service.mensajeError(error, 'Intenta recargar la página.'));
+      }
+    } else {
+      this.stockVehiculo.set([]);
+    }
+
+    const [productos, ventas] = await datosComercialesPromise;
+    if (productos.status === 'rejected' || ventas.status === 'rejected') {
+      const error = productos.status === 'rejected' ? productos.reason : (ventas as PromiseRejectedResult).reason;
+      console.error('No se pudieron cargar los datos comerciales:', error);
+      this.service.triggerToast('ERROR', 'No se pudo cargar el inventario y las ventas',
+        this.service.mensajeError(error, 'Intenta recargar la página.'));
     }
   }
 

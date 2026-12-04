@@ -81,6 +81,24 @@ public class VentaLibreRepository extends FirestoreRepository<VentaLibre> {
                 throw new IllegalStateException("Stock insuficiente en el vehículo.");
             }
 
+            String saldoInicialId = UUID.nameUUIDFromBytes(("saldo-inicial|MOTO|" + vehiculoId + "|" + productoId)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+            DocumentReference saldoInicialRef = firestore.collection(Colecciones.KARDEX).document(saldoInicialId);
+            DocumentSnapshot saldoInicialActual = transaction.get(saldoInicialRef).get();
+            if (!saldoInicialActual.exists()) {
+                Kardex inicial = new Kardex();
+                inicial.setId(saldoInicialId); inicial.setProductoId(productoId); inicial.setTipoMovimiento(TipoMovimiento.SALDO_INICIAL);
+                inicial.setCantidad(0); inicial.setStockAnterior(stock.getStockFisico()); inicial.setStockNuevo(stock.getStockFisico());
+                inicial.setUbicacionTipo("MOTO"); inicial.setUbicacionId(vehiculoId); inicial.setVehiculoId(vehiculoId);
+                inicial.setRepartidorId(stock.getRepartidorId()); inicial.setStockFisicoAnterior(stock.getStockFisico());
+                inicial.setStockFisicoNuevo(stock.getStockFisico()); inicial.setReservadoAnterior(stock.getReservado());
+                inicial.setReservadoNuevo(stock.getReservado()); inicial.setDisponibleAnterior(disponible);
+                inicial.setDisponibleNuevo(disponible); inicial.setReferenciaTipo("SALDO_INICIAL");
+                inicial.setReferenciaId("MOTO:" + vehiculoId + ":" + productoId);
+                inicial.setMotivo("Saldo inicial verificado al iniciar el kardex"); inicial.setCreadoEn(new Date());
+                transaction.set(saldoInicialRef, inicial);
+            }
+
             venta.setId(operacionId);
             venta.setOperacionId(operacionId);
             venta.setVehiculoId(vehiculoId);
@@ -95,11 +113,18 @@ public class VentaLibreRepository extends FirestoreRepository<VentaLibre> {
             Kardex kardex = new Kardex();
             kardex.setId("ventaLibre_" + operacionId);
             kardex.setProductoId(productoId);
-            kardex.setTipoMovimiento(TipoMovimiento.SALIDA);
+            kardex.setTipoMovimiento(TipoMovimiento.VENTA_LIBRE);
             kardex.setCantidad(cantidad);
             kardex.setStockAnterior(stock.getStockFisico() + cantidad);
             kardex.setStockNuevo(stock.getStockFisico());
             kardex.setMotivo("VENTA LIBRE " + operacionId + " · VEHICULO " + vehiculoId);
+            kardex.setUbicacionTipo("MOTO"); kardex.setUbicacionId(vehiculoId); kardex.setVehiculoId(vehiculoId);
+            kardex.setRepartidorId(venta.getRepartidorId());
+            kardex.setStockFisicoAnterior(stock.getStockFisico() + cantidad); kardex.setStockFisicoNuevo(stock.getStockFisico());
+            kardex.setReservadoAnterior(stock.getReservado()); kardex.setReservadoNuevo(stock.getReservado());
+            kardex.setDisponibleAnterior(stock.getDisponible() + cantidad); kardex.setDisponibleNuevo(stock.getDisponible());
+            kardex.setReferenciaTipo("VENTA_LIBRE"); kardex.setReferenciaId(operacionId); kardex.setOperacionId(operacionId);
+            kardex.setResponsableId(venta.getUsuarioResponsableId()); kardex.setCreadoEn(new Date());
             transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
 
             MovimientoInventarioVehiculo movimiento = new MovimientoInventarioVehiculo();

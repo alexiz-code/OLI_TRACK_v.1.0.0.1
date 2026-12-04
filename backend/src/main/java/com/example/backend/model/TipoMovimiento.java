@@ -6,5 +6,11 @@ package com.example.backend.model;
 public enum TipoMovimiento {
     ENTRADA,
     SALIDA,
-    AJUSTE
+    AJUSTE,
+    RESERVA,
+    LIBERACION_RESERVA,
+    TRANSFERENCIA_ENTRADA,
+    TRANSFERENCIA_SALIDA,
+    VENTA_LIBRE,
+    SALDO_INICIAL
 }

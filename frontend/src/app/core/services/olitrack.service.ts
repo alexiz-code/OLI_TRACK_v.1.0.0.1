@@ -907,6 +907,12 @@ export class OlitrackService {
     return this.get<any[]>('/vehiculos');
   }
 
+  async consultarKardex(filtros: { desde?: string; hasta?: string; productoId?: string; ubicacionTipo?: string; ubicacionId?: string; tipoMovimiento?: string }): Promise<Kardex[]> {
+    let params = new HttpParams();
+    for (const [key, value] of Object.entries(filtros)) if (value) params = params.set(key, value);
+    return this.get<Kardex[]>('/inventario/kardex', params);
+  }
+
   async obtenerHistorialVehiculo(vehiculoId: string): Promise<any[]> {
     return this.get<any[]>(`/vehiculos/${encodeURIComponent(vehiculoId)}/historial`);
   }
@@ -1617,20 +1623,6 @@ async reloadClienteProfile(): Promise<void> {
     );
   }
 
-  async asignarRepartidor(
-    pedidoId: string,
-    repartidorId: string
-  ): Promise<void> {
-
-    await this.patchPedido(
-      pedidoId,
-      '/repartidor',
-      {
-        repartidorId
-      }
-    );
-  }
-
   async asignarRepartidorAutomatico(
     pedidoId: string
   ): Promise<void> {
@@ -1644,22 +1636,6 @@ async reloadClienteProfile(): Promise<void> {
       'SUCCESS',
       'Repartidor asignado',
       'Se asignó automáticamente el repartidor disponible.'
-    );
-  }
-
-  async reasignarRepartidor(
-    pedidoId: string,
-    repartidorId: string,
-    comentario?: string
-  ): Promise<void> {
-
-    await this.patchPedido(
-      pedidoId,
-      '/repartidor/reasignar',
-      {
-        repartidorId,
-        comentario
-      }
     );
   }
 

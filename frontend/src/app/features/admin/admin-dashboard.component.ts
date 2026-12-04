@@ -22,7 +22,7 @@ import {  AyacuchoMapComponent} from '../../shared/components/map/ayacucho-map.c
 import {  IncidenciasChartsComponent} from '../../shared/components/incidencias-charts.component';
 import { PedidoEvidenciaComponent } from '../../shared/components/pedido-evidencia.component';
 import { PedidoAsignacionModalComponent } from '../../shared/components/pedido-asignacion-modal.component';
-import { PedidoRepartidorModalComponent } from '../../shared/components/pedido-repartidor-modal.component';
+import { KardexConsultaComponent } from '../../shared/components/kardex-consulta.component';
 import { StockVehiculoModalComponent } from '../../shared/components/stock-vehiculo-modal.component';
 import { AdminVehiclesComponent } from './admin-vehicles.component';
 import { EntregaParcialResolucionComponent } from '../../shared/components/entrega-parcial-resolucion.component';
@@ -37,6 +37,7 @@ type Tab =
   | 'USUARIOS'
   | 'CATALOGO'
   | 'VEHICULOS'
+  | 'KARDEX'
   | 'REPORTES';
 
 interface ProductoForm {
@@ -126,7 +127,7 @@ const CAMPO =
     NavbarComponent,
     AyacuchoMapComponent,
     PedidoAsignacionModalComponent,
-    PedidoRepartidorModalComponent,
+    KardexConsultaComponent,
     StockVehiculoModalComponent,
     AdminVehiclesComponent,
     EntregaParcialResolucionComponent,
@@ -178,6 +179,10 @@ export class AdminDashboardComponent {
       label: 'Vehículos'
     },
     {
+      id: 'KARDEX' as Tab,
+      label: 'Kardex'
+    },
+    {
       id: 'REPORTES' as Tab,
       label: 'Reportes'
     }
@@ -223,7 +228,6 @@ export class AdminDashboardComponent {
     signal<string | undefined>(undefined);
 
   readonly clienteParaAsignar = signal<Cliente | null>(null);
-  readonly pedidoParaRepartidor = signal<Pedido | null>(null);
 
   readonly selectedRepartidorId =
     signal<string | undefined>(undefined);
@@ -669,15 +673,6 @@ export class AdminDashboardComponent {
     }
   }
 
-  pedidoCreadoEnMapa(pedido: Pedido): void {
-    this.pedidoParaRepartidor.set(pedido);
-  }
-
-  async asignacionConfirmada(): Promise<void> {
-    this.pedidoParaRepartidor.set(null);
-    await Promise.all([this.service.reloadPedidosAdmin(), this.service.reloadRepartidores()]);
-  }
-
   usuarioDeCliente(cliente: Cliente): Usuario | undefined {
     return this.service.users().find(usuario => usuario.id === cliente.usuarioId);
   }
@@ -1118,7 +1113,7 @@ export class AdminDashboardComponent {
   }
 
   abrirMovimientoInventario(producto: Producto): void {
-    this.movimientoForm = { tipo: 'ENTRADA', cantidad: 1, motivo: '' };
+    this.movimientoForm = { tipo: 'ENTRADA', cantidad: 1, motivo: '', operacionId: crypto.randomUUID() };
     this.productoParaMovimiento.set(producto);
   }
 
@@ -1159,7 +1154,8 @@ export class AdminDashboardComponent {
       await this.service.registrarMovimientoInventario(inventario.id, {
         tipo: this.movimientoForm.tipo,
         cantidad,
-        motivo: this.movimientoForm.motivo?.trim() || undefined
+        motivo: this.movimientoForm.motivo?.trim() || undefined,
+        operacionId: this.movimientoForm.operacionId
       });
       this.productoParaMovimiento.set(null);
       this.service.triggerToast('SUCCESS', 'Inventario actualizado', `Stock de ${producto.nombre} actualizado.`);

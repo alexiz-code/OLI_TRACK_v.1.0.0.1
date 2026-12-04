@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -57,6 +58,18 @@ public class InventarioController {
     @PreAuthorize("hasRole('ADMINISTRADOR')")
     public Flux<com.example.backend.dto.KardexDTO.Response> obtenerKardex(@PathVariable String productoId) {
         return inventarioService.obtenerKardex(productoId);
+    }
+
+    @GetMapping("/kardex")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR')")
+    public Flux<com.example.backend.dto.KardexDTO.Response> consultarKardex(
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME) java.time.Instant desde,
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME) java.time.Instant hasta,
+            @RequestParam(required = false) String productoId,
+            @RequestParam(required = false) String ubicacionTipo,
+            @RequestParam(required = false) String ubicacionId,
+            @RequestParam(required = false) String tipoMovimiento) {
+        return inventarioService.consultarKardex(desde, hasta, productoId, ubicacionTipo, ubicacionId, tipoMovimiento);
     }
 
     /** Registra una entrada, salida o ajuste; es la única vía para cambiar el stock. */

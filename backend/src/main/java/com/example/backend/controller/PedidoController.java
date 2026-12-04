@@ -220,38 +220,12 @@ public class PedidoController {
     // ASIGNACIÓN Y REASIGNACIÓN DE REPARTIDORES
     // ============================================================
 
-    @PatchMapping("/{id}/repartidor")
-    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR')")
-    public Mono<PedidoDTO.Response> asignarRepartidor(
-            @PathVariable String id,
-            @Valid @RequestBody PedidoDTO.AsignarRepartidorRequest request) {
-
-        return pedidoService.asignarRepartidor(
-                id,
-                request.getRepartidorId());
-    }
-
     @PatchMapping("/{id}/repartidor/auto")
     @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR')")
     public Mono<PedidoDTO.Response> asignarRepartidorAutomatico(
             @PathVariable String id) {
 
         return pedidoService.asignarRepartidorAutomatico(id);
-    }
-
-    /**
-     * HU-033: reasignación de un repartidor.
-     */
-    @PatchMapping("/{id}/repartidor/reasignar")
-    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR')")
-    public Mono<PedidoDTO.Response> reasignar(
-            @PathVariable String id,
-            @Valid @RequestBody PedidoDTO.ReasignarRequest request) {
-
-        return pedidoService.reasignar(
-                id,
-                request.getRepartidorId(),
-                request.getComentario());
     }
 
     // ============================================================
