@@ -57,6 +57,19 @@ public class InventarioDTO {
     @Data
     @NoArgsConstructor
     @AllArgsConstructor
+    public static class EntradaSupervisorRequest {
+        @NotNull(message = "La cantidad es obligatoria")
+        @Min(value = 1, message = "La cantidad debe ser al menos 1")
+        private Integer cantidad;
+        @jakarta.validation.constraints.NotBlank(message = "El motivo es obligatorio")
+        private String motivo;
+        @jakarta.validation.constraints.NotBlank(message = "El identificador de operación es obligatorio")
+        private String operacionId;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
     public static class Response {
         private String id;
         private String productoId;

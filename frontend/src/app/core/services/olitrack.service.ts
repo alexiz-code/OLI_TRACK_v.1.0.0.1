@@ -893,6 +893,13 @@ export class OlitrackService {
     ]);
   }
 
+  async registrarEntradaInventarioSupervisor(
+    inventarioId: string,
+    request: { cantidad: number; motivo: string; operacionId: string }
+  ): Promise<void> {
+    await this.post(`/inventario/${encodeURIComponent(inventarioId)}/entrada-supervisor`, request);
+  }
+
   obtenerKardex(
     productoId: string
   ): Promise<Kardex[]> {

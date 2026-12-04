@@ -1,6 +1,7 @@
 package com.example.backend.controller;
 
 import com.example.backend.dto.InventarioDTO;
+import com.example.backend.model.TipoMovimiento;
 import com.example.backend.service.InventarioService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -36,7 +37,7 @@ public class InventarioController {
     }
 
     @GetMapping
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR')")
     public Flux<InventarioDTO.Response> listar() {
         return inventarioService.listar();
     }
@@ -78,5 +79,14 @@ public class InventarioController {
     public Mono<InventarioDTO.Response> registrarMovimiento(@PathVariable String id,
                                                               @Valid @RequestBody InventarioDTO.MovimientoRequest request) {
         return inventarioService.registrarMovimiento(id, request);
+    }
+
+    /** Supervisor solo puede aumentar el inventario principal; nunca retirar o ajustar stock. */
+    @PostMapping("/{id}/entrada-supervisor")
+    @PreAuthorize("hasRole('SUPERVISOR')")
+    public Mono<InventarioDTO.Response> registrarEntradaSupervisor(@PathVariable String id,
+            @Valid @RequestBody InventarioDTO.EntradaSupervisorRequest request) {
+        return inventarioService.registrarMovimiento(id, new InventarioDTO.MovimientoRequest(
+                TipoMovimiento.ENTRADA, request.getCantidad(), request.getMotivo(), request.getOperacionId()));
     }
 }

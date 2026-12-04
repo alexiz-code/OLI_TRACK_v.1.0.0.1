@@ -87,6 +87,8 @@
 
           <button type="button" (click)="irA('FLOTA')" [class]="clase('FLOTA')" class="px-3 py-1.5 rounded-xl text-xs">Vehículos</button>
 
+          <button type="button" (click)="irA('CATALOGO')" [class]="clase('CATALOGO')" class="px-3 py-1.5 rounded-xl text-xs">Catálogo</button>
+
           <button type="button" (click)="irA('KARDEX')" [class]="clase('KARDEX')" class="px-3 py-1.5 rounded-xl text-xs">Kardex</button>
 
 
@@ -146,6 +148,15 @@
 
           </div>
 
+
+          <div class="flex flex-col gap-2 rounded-xl border border-blue-100 bg-blue-50 p-3 sm:flex-row sm:items-center">
+            <label for="cliente-pedido-supervisor" class="text-xs font-bold text-slate-700">Cliente</label>
+            <select id="cliente-pedido-supervisor" [ngModel]="clienteBandejaId()" (ngModelChange)="clienteBandejaId.set($event)" class="min-w-48 rounded-lg border p-2 text-xs">
+              <option value="">Seleccionar cliente activo</option>
+              @for (cliente of service.clientes(); track cliente.id) { @if (cliente.activo) { <option [value]="cliente.id">{{ cliente.nombreNegocio }}</option> } }
+            </select>
+            <button type="button" (click)="abrirCreacionPedidoBandeja()" class="rounded-xl bg-blue-700 px-4 py-2 text-xs font-bold text-white">+ Crear pedido</button>
+          </div>
 
           <!-- PEDIDOS -->
 
@@ -216,6 +227,7 @@
                       </p>
 
                     }
+                    @if (p.modalidadReparto !== "MULTIPLE" && p.repartidorId) { @for (linea of p.productos; track linea.productoId) {<p class="text-xs text-slate-600">{{ service.nombreProductoVisible(linea.productoId) }} · {{ linea.cantidad }} unidades asignadas</p>} }
 
                     @if (p.modalidadReparto === 'MULTIPLE') {
                       <div class="mt-2 rounded-lg border border-violet-200 bg-violet-50 p-2 text-xs">
@@ -340,6 +352,30 @@
 
       @if (vista() === 'FLOTA') {
         <app-vehicles-management />
+      }
+
+      @if (vista() === 'CATALOGO') {
+        <section class="space-y-4">
+          <header class="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+            <div><h2 class="text-xl font-black text-slate-800">Catálogo de productos</h2><p class="mt-1 text-sm text-slate-500">Consulta del catálogo y disponibilidad del almacén principal. Crear productos, editar precios y desactivar siguen siendo tareas del administrador.</p></div>
+            <button type="button" (click)="actualizarCatalogo()" [disabled]="cargandoCatalogo()" class="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-bold text-slate-700 disabled:opacity-50">{{ cargandoCatalogo() ? 'Actualizando…' : 'Actualizar' }}</button>
+          </header>
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <article class="rounded-2xl border border-slate-200 bg-white p-4"><p class="text-xs font-bold uppercase text-slate-500">Productos</p><p class="mt-1 text-2xl font-black">{{ service.productos().length }}</p></article>
+            <article class="rounded-2xl border border-slate-200 bg-white p-4"><p class="text-xs font-bold uppercase text-slate-500">Activos</p><p class="mt-1 text-2xl font-black text-emerald-700">{{ service.productos().filter(p => p.activo).length }}</p></article>
+            <article class="rounded-2xl border border-slate-200 bg-white p-4"><p class="text-xs font-bold uppercase text-slate-500">Stock de planta</p><p class="mt-1 text-2xl font-black text-blue-700">{{ service.productos().reduce((total,p) => total + stockActualProducto(p),0) }}</p></article>
+          </div>
+          <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><div class="overflow-x-auto">
+            <table class="min-w-[850px] w-full text-sm">
+              <thead class="bg-slate-50 text-slate-600"><tr><th class="p-3 text-left">Producto</th><th class="p-3 text-left">Categoría</th><th class="p-3 text-right">Precio</th><th class="p-3 text-right">Stock de planta</th><th class="p-3 text-left">Estado</th><th class="p-3 text-left">Acciones</th></tr></thead>
+              <tbody class="divide-y divide-slate-100">
+                @for (producto of service.productos(); track producto.id) {
+                  <tr><td class="p-3"><p class="font-bold text-slate-800">{{ producto.nombre }}</p><p class="mt-1 text-xs text-slate-500">{{ producto.pesoUnitarioKg ? producto.pesoUnitarioKg + ' kg / unidad' : 'Peso sin configurar' }} · {{ producto.unidadMedida }}</p></td><td class="p-3">{{ producto.categoria }}</td><td class="p-3 text-right font-semibold">S/. {{ producto.precioUnitario | number:'1.2-2' }}</td><td class="p-3 text-right font-bold">{{ stockActualProducto(producto) }}</td><td class="p-3"><span class="rounded-full px-2.5 py-1 text-xs font-bold" [class.bg-emerald-100]="producto.activo" [class.text-emerald-800]="producto.activo" [class.bg-slate-100]="!producto.activo" [class.text-slate-600]="!producto.activo">{{ producto.activo ? 'Activo' : 'Inactivo' }}</span></td><td class="p-3"><button type="button" (click)="abrirMovimientoPlanta(producto)" class="rounded-lg bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100">Registrar stock</button></td></tr>
+                } @empty { <tr><td colspan="6" class="p-8 text-center text-slate-500">No hay productos disponibles.</td></tr> }
+              </tbody>
+            </table>
+          </div></div>
+        </section>
       }
 
       @if (vista() === 'KARDEX') {
@@ -544,6 +580,17 @@
             <div class="mt-3 overflow-x-auto"><table class="w-full min-w-[820px] text-left text-xs"><thead class="text-slate-500"><tr><th class="py-2">Período</th><th>Repartidor</th><th>Pedidos entregados</th><th>Entregas parciales</th><th>Ingreso por pedidos</th><th>Ventas libres</th><th>Ingreso ventas libres</th><th>Total bruto</th></tr></thead><tbody>
               @for (fila of ingresosPeriodo(); track fila.fecha + fila.repartidorId) {<tr class="border-t border-slate-100"><td class="py-2">{{ fila.fecha }}</td><td class="font-semibold">{{ fila.repartidorId === 'SIN_DESGLOSE' ? 'Sin desglose' : repartidorDeVenta(fila.repartidorId) }}</td><td>{{ fila.pedidosEntregados }}</td><td>{{ fila.entregasParciales }}</td><td>S/. {{ fila.ingresosPedidos | number:'1.2-2' }}</td><td>{{ fila.ventasLibres }}</td><td>S/. {{ fila.ingresosVentasLibres | number:'1.2-2' }}</td><td class="font-black text-emerald-700">S/. {{ fila.ingresosTotales | number:'1.2-2' }}</td></tr>} @empty {<tr><td colspan="8" class="py-4 text-center text-slate-500">Todavía no hay ingresos registrados por repartidor en este período.</td></tr>}
             </tbody></table></div>
+          </section>
+
+          <section class="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <header class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h3 class="font-black text-slate-800">Incidencias y entregas fallidas</h3><p class="mt-1 text-xs text-slate-500">Casos operativos recientes y resolución asociada.</p></div><button type="button" (click)="irA('REPORTES')" class="rounded-lg border px-3 py-2 text-xs font-bold">Actualizar</button></header>
+            <div class="flex flex-wrap gap-2">
+              <label class="flex items-center gap-1 text-xs">Desde <input type="date" [ngModel]="filtroIncidenciaDesde()" (ngModelChange)="filtroIncidenciaDesde.set($event)" class="rounded-lg border p-2" /></label>
+              <label class="flex items-center gap-1 text-xs">Hasta <input type="date" [ngModel]="filtroIncidenciaHasta()" (ngModelChange)="filtroIncidenciaHasta.set($event)" class="rounded-lg border p-2" /></label>
+              <label class="flex items-center gap-1 text-xs">Repartidor <select [ngModel]="filtroIncidenciaRepartidor()" (ngModelChange)="filtroIncidenciaRepartidor.set($event)" class="max-w-56 rounded-lg border p-2"><option value="">Todos</option>@for (repartidor of service.repartidores(); track repartidor.id) {<option [value]="repartidor.id">{{ service.nombreRepartidorVisible(repartidor.id) }}</option>}</select></label>
+              <label class="flex items-center gap-1 text-xs">Motivo <select [ngModel]="filtroIncidenciaMotivo()" (ngModelChange)="filtroIncidenciaMotivo.set($event)" class="rounded-lg border p-2"><option value="TODOS">Todos</option>@for (motivo of motivosIncidencia; track motivo) {<option [value]="motivo">{{ motivo.replace('_',' ') }}</option>}</select></label>
+            </div>
+            <div class="overflow-x-auto rounded-xl border border-slate-200"><table class="min-w-[900px] w-full text-left text-xs"><thead class="bg-slate-50 text-slate-500"><tr><th class="p-3">Fecha</th><th class="p-3">Pedido</th><th class="p-3">Repartidor</th><th class="p-3">Moto</th><th class="p-3">Motivo</th><th class="p-3">Resultado</th></tr></thead><tbody class="divide-y divide-slate-100">@for (incidencia of incidenciasOperativas(); track incidencia.id) {<tr class="align-top"><td class="whitespace-nowrap p-3">{{ incidencia.creadoEn | date:'dd/MM/yyyy HH:mm' }}</td><td class="p-3 font-mono font-bold">#{{ numeroPedidoIncidencia(incidencia) }}</td><td class="p-3 font-semibold">{{ service.nombreRepartidorVisible(incidencia.repartidorId) }}</td><td class="p-3">{{ nombreMotoIncidencia(incidencia) }}</td><td class="max-w-72 p-3">{{ incidencia.tipo.replace('_',' ') }}<p class="mt-1 text-slate-500">{{ incidencia.descripcion }}</p></td><td class="p-3 font-semibold text-slate-700">{{ resultadoIncidencia(incidencia) }}</td></tr>} @empty {<tr><td colspan="6" class="p-8 text-center text-slate-500">No hay incidencias ni entregas fallidas para estos filtros.</td></tr>}</tbody></table></div>
           </section>
 
           <app-incidencias-charts
@@ -882,7 +929,19 @@
           (confirmado)="clienteParaAsignar.set(null)" />
       }
       @if (vehiculoParaStock(); as vehiculo) {
-        <app-stock-vehiculo-modal [vehiculo]="vehiculo" [nombreRepartidor]="repartidorSeleccionado()?.nombreUsuario ?? 'Repartidor'" [modo]="modoTransferencia()" (cerrar)="vehiculoParaStock.set(null)" (completado)="service.reloadProductos(true)" />
+        <app-stock-vehiculo-modal [vehiculo]="vehiculo" [nombreRepartidor]="repartidorSeleccionado()?.nombreUsuario ?? 'Repartidor'" [modo]="modoTransferencia()" (cerrar)="vehiculoParaStock.set(null)" />
+      }
+
+      @if (productoParaMovimiento(); as producto) {
+        <div class="fixed inset-0 z-[1000] flex items-center justify-center bg-slate-950/60 p-4" (click)="cerrarMovimientoPlanta()">
+          <section class="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-2xl" (click)="$event.stopPropagation()">
+            <header class="flex items-start justify-between gap-3"><div><p class="text-xs font-black uppercase tracking-wide text-blue-700">Entrada al almacén principal</p><h2 class="mt-1 text-lg font-black">{{ producto.nombre }}</h2><p class="text-xs text-slate-500">Saldo actual: {{ stockActualProducto(producto) }} {{ producto.unidadMedida }}</p></div><button type="button" (click)="cerrarMovimientoPlanta()" class="rounded-lg border px-3 py-2 text-xs font-bold">Cerrar</button></header>
+            <label class="block text-sm font-bold">Cantidad de unidades<input type="number" min="1" step="1" [ngModel]="movimientoCantidad()" (ngModelChange)="movimientoCantidad.set($event)" [disabled]="transferenciaGuardada()" class="mt-1 w-full rounded-xl border p-3" /></label>
+            <label class="block text-sm font-bold">Motivo<input type="text" maxlength="250" [ngModel]="movimientoMotivo()" (ngModelChange)="movimientoMotivo.set($event)" [disabled]="transferenciaGuardada()" placeholder="Compra, recepción o referencia de ingreso" class="mt-1 w-full rounded-xl border p-3" /></label>
+            @if (transferenciaGuardada() && errorRecargaMovimiento()) {<p role="status" class="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">La entrada quedó registrada. Actualiza la vista; no repitas el movimiento.</p>}
+            <footer class="flex flex-col-reverse justify-end gap-2 border-t pt-3 sm:flex-row"><button type="button" (click)="cerrarMovimientoPlanta()" class="rounded-xl border px-4 py-2 font-bold">{{ transferenciaGuardada() ? 'Cerrar' : 'Cancelar' }}</button>@if (transferenciaGuardada() && errorRecargaMovimiento()) {<button type="button" (click)="actualizarDespuesDeMovimiento()" [disabled]="guardandoMovimiento()" class="rounded-xl bg-blue-700 px-4 py-2 font-bold text-white">Actualizar vista</button>} @else {<button type="button" (click)="guardarMovimientoPlanta()" [disabled]="guardandoMovimiento() || transferenciaGuardada() || !movimientoMotivo().trim() || movimientoCantidad() < 1" class="rounded-xl bg-blue-700 px-4 py-2 font-bold text-white disabled:opacity-50">{{ guardandoMovimiento() ? 'Registrando…' : 'Registrar stock' }}</button>}</footer>
+          </section>
+        </div>
       }
 
     </div>

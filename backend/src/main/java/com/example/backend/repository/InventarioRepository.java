@@ -179,6 +179,12 @@ public class InventarioRepository extends FirestoreRepository<Inventario> {
     /** Actualiza un movimiento manual sin perder cambios concurrentes sobre el mismo inventario. */
     public Mono<Inventario> aplicarMovimientoManual(String inventarioId, TipoMovimiento tipo,
                                                      int cantidad, String motivo, String operacionId) {
+        return aplicarMovimientoManual(inventarioId, tipo, cantidad, motivo, operacionId, "SISTEMA");
+    }
+
+    public Mono<Inventario> aplicarMovimientoManual(String inventarioId, TipoMovimiento tipo,
+                                                     int cantidad, String motivo, String operacionId,
+                                                     String responsableId) {
         String op = operacionId == null || operacionId.isBlank() ? UUID.randomUUID().toString() : operacionId;
         DocumentReference inventarioRef = collection().document(inventarioId);
         return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
@@ -227,6 +233,7 @@ public class InventarioRepository extends FirestoreRepository<Inventario> {
             kardex.setDisponibleAnterior(anterior); kardex.setDisponibleNuevo(nuevo);
             kardex.setReferenciaTipo("AJUSTE_MANUAL"); kardex.setReferenciaId(op);
             kardex.setOperacionId(op); kardex.setMotivo(motivo); kardex.setCreadoEn(ahora);
+            kardex.setResponsableId(responsableId);
             transaction.set(firestore.collection(Colecciones.KARDEX).document(kardex.getId()), kardex);
             inventario.setStockActual(nuevo);
             inventario.setActualizadoEn(ahora);

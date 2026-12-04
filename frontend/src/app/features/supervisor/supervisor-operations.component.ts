@@ -13,6 +13,7 @@ import { StockVehiculoModalComponent } from '../../shared/components/stock-vehic
 import { AdminVehiclesComponent } from '../admin/admin-vehicles.component';
 import { EntregaParcialResolucionComponent } from '../../shared/components/entrega-parcial-resolucion.component';
 import { agruparIngresos, AgrupacionIngresos } from '../shared/reporte-periodo';
+import { Producto } from '../../core/models/producto.models';
 
 import {
   EstadoPedido,
@@ -25,6 +26,7 @@ type Vista =
   | 'ALERTAS'
   | 'MAPA'
   | 'FLOTA'
+  | 'CATALOGO'
   | 'KARDEX'
   | 'REPORTES';
 
@@ -60,6 +62,19 @@ export class SupervisorOperationsComponent implements OnInit {
 
   readonly service = inject(OlitrackService);
   readonly ventasLibres = signal<any[]>([]);
+  readonly clienteBandejaId = signal('');
+  readonly productoParaMovimiento = signal<Producto | null>(null);
+  readonly movimientoCantidad = signal(1);
+  readonly movimientoMotivo = signal('');
+  readonly movimientoOperacionId = signal('');
+  readonly guardandoMovimiento = signal(false);
+  readonly transferenciaGuardada = signal(false);
+  readonly errorRecargaMovimiento = signal(false);
+  readonly cargandoCatalogo = signal(false);
+  readonly filtroIncidenciaDesde = signal('');
+  readonly filtroIncidenciaHasta = signal('');
+  readonly filtroIncidenciaRepartidor = signal('');
+  readonly filtroIncidenciaMotivo = signal('TODOS');
   readonly filtroIngresos = signal<'HOY' | '7_DIAS' | 'MES' | 'RANGO'>('HOY');
   readonly agrupacionIngresos = signal<AgrupacionIngresos>('DIA');
   readonly fechaInicioIngresos = signal('');
@@ -92,6 +107,29 @@ export class SupervisorOperationsComponent implements OnInit {
     }
     return [...resumen.values()].sort((a, b) => b.fecha.localeCompare(a.fecha));
   });
+  readonly incidenciasOperativas = computed(() => {
+    const incidencias = this.service.incidencias() as any[];
+    const filas = incidencias.map(incidencia => this.filaIncidencia(incidencia));
+    for (const pedido of this.service.pedidos()) {
+      for (const entrega of pedido.entregasParciales ?? []) {
+        if (entrega.estado !== 'FALLIDA') continue;
+        if (incidencias.some(item => item.pedidoId === pedido.id && item.repartidorId === entrega.repartidorId)) continue;
+        const ultimo = entrega.historialEstados?.at(-1);
+        filas.push(this.filaIncidencia({
+          id: `fallida-${entrega.id}`, pedidoId: pedido.id, repartidorId: entrega.repartidorId,
+          vehiculoId: entrega.vehiculoId, tipo: 'OTRO', descripcion: ultimo?.comentario ?? 'Entrega fallida sin incidencia asociada',
+          estado: 'ABIERTA', creadoEn: ultimo?.fecha ?? new Date().toISOString(), resultado: 'Pendiente de resolución'
+        }));
+      }
+    }
+    return filas.filter(fila => {
+      const fecha = this.fechaLima(fila.creadoEn);
+      return (!this.filtroIncidenciaDesde() || fecha >= this.filtroIncidenciaDesde())
+        && (!this.filtroIncidenciaHasta() || fecha <= this.filtroIncidenciaHasta())
+        && (!this.filtroIncidenciaRepartidor() || fila.repartidorId === this.filtroIncidenciaRepartidor())
+        && (this.filtroIncidenciaMotivo() === 'TODOS' || fila.tipo === this.filtroIncidenciaMotivo());
+    }).sort((a, b) => new Date(b.creadoEn).getTime() - new Date(a.creadoEn).getTime());
+  });
 
 
   // ============================================================
@@ -114,6 +152,7 @@ export class SupervisorOperationsComponent implements OnInit {
     'ENTREGA_FALLIDA',
     'CANCELADO'
   ];
+  readonly motivosIncidencia = ['DIRECCION_INCORRECTA', 'CLIENTE_AUSENTE', 'RECHAZO_CLIENTE', 'MECANICA', 'PRODUCTO_DANADO', 'TRAFICO', 'OPERATIVO', 'RETRASO', 'OTRO'];
 
 
   // ============================================================
@@ -209,7 +248,7 @@ export class SupervisorOperationsComponent implements OnInit {
 
     if (v === 'BANDEJA') {
 
-      await this.cargarBandeja();
+      await Promise.all([this.cargarBandeja(), this.service.reloadClientes(), this.service.reloadRepartidores(), this.service.reloadProductos(true)]);
 
     } else if (v === 'ALERTAS') {
 
@@ -220,7 +259,6 @@ export class SupervisorOperationsComponent implements OnInit {
       await Promise.all([
         this.service.reloadRepartidores(),
         this.service.reloadClientes(),
-        this.service.reloadUsuarios(),
         this.service.reloadProductos(),
         this.service.reloadConfiguracion(),
         this.service.reloadPedidosAdmin()
@@ -228,6 +266,9 @@ export class SupervisorOperationsComponent implements OnInit {
 
     } else if (v === 'FLOTA') {
       await Promise.all([this.service.reloadRepartidores(), this.service.reloadProductos(true), this.service.reloadPedidosAdmin()]);
+
+    } else if (v === 'CATALOGO') {
+      await this.actualizarCatalogo();
 
     } else if (v === 'REPORTES') {
 
@@ -238,6 +279,8 @@ export class SupervisorOperationsComponent implements OnInit {
         this.service.reloadIncidencias(),
         this.service.reloadRepartidores(),
         this.service.reloadProductos(),
+        this.service.reloadPedidosAdmin(),
+        this.service.listarVehiculos(),
         this.service.listarVentasLibres().then(ventas => this.ventasLibres.set(ventas))
       ]);
 
@@ -261,6 +304,116 @@ export class SupervisorOperationsComponent implements OnInit {
       : repartidor?.placaVehiculo || 'Vehículo sin identificar';
   }
 
+  stockActualProducto(producto: Producto): number {
+    return this.service.inventarios().find(item => item.productoId === producto.id)?.stockActual
+      ?? producto.stockDisponible ?? 0;
+  }
+
+  abrirCreacionPedidoBandeja(): void {
+    const cliente = this.service.clientes().find(item => item.id === this.clienteBandejaId());
+    if (cliente?.activo) this.abrirAsignacionPedido(cliente);
+    else this.service.triggerToast('WARNING', 'Selecciona un cliente', 'Elige un cliente activo antes de crear el pedido.');
+  }
+
+  async actualizarCatalogo(): Promise<void> {
+    this.cargandoCatalogo.set(true);
+    try {
+      await Promise.all([this.service.reloadProductos(true), this.service.reloadInventarios()]);
+    } catch (error) {
+      this.service.triggerToast('ERROR', 'No se pudo actualizar el catálogo', this.service.mensajeError(error, 'Inténtalo nuevamente.'));
+    } finally {
+      this.cargandoCatalogo.set(false);
+    }
+  }
+
+  abrirMovimientoPlanta(producto: Producto): void {
+    this.productoParaMovimiento.set(producto);
+    this.movimientoCantidad.set(1);
+    this.movimientoMotivo.set('');
+    this.movimientoOperacionId.set(crypto.randomUUID());
+    this.transferenciaGuardada.set(false);
+    this.errorRecargaMovimiento.set(false);
+  }
+
+  cerrarMovimientoPlanta(): void {
+    if (!this.guardandoMovimiento()) this.productoParaMovimiento.set(null);
+  }
+
+  async guardarMovimientoPlanta(): Promise<void> {
+    const producto = this.productoParaMovimiento();
+    const cantidad = Math.floor(Number(this.movimientoCantidad()));
+    const motivo = this.movimientoMotivo().trim();
+    if (!producto || !Number.isInteger(cantidad) || cantidad < 1 || !motivo || this.guardandoMovimiento()) return;
+    this.guardandoMovimiento.set(true);
+    try {
+      if (!this.transferenciaGuardada()) {
+        const inventario = this.service.inventarios().find(item => item.productoId === producto.id);
+        if (!inventario) throw new Error('Este producto no tiene un saldo de almacén inicializado. Solicita al administrador que lo inicialice.');
+        await this.service.registrarEntradaInventarioSupervisor(inventario.id, {
+          cantidad, motivo, operacionId: this.movimientoOperacionId()
+        });
+        this.transferenciaGuardada.set(true);
+      }
+      try {
+        await Promise.all([this.service.reloadInventarios(), this.service.reloadProductos(true)]);
+        this.service.triggerToast('SUCCESS', 'Stock registrado', `Se ingresaron ${cantidad} unidades de ${producto.nombre} al almacén principal.`);
+        this.productoParaMovimiento.set(null);
+      } catch (error) {
+        this.errorRecargaMovimiento.set(true);
+        this.service.triggerToast('WARNING', 'Entrada registrada', 'El movimiento ya quedó guardado. Actualiza la vista; no vuelvas a registrar la misma entrada.');
+      }
+    } catch (error) {
+      this.service.triggerToast('ERROR', 'No se pudo registrar stock', this.service.mensajeError(error, 'Revisa el motivo, la cantidad y los permisos.'));
+    } finally {
+      this.guardandoMovimiento.set(false);
+    }
+  }
+
+  async actualizarDespuesDeMovimiento(): Promise<void> {
+    if (!this.transferenciaGuardada()) return;
+    this.guardandoMovimiento.set(true);
+    try {
+      await Promise.all([this.service.reloadInventarios(), this.service.reloadProductos(true)]);
+      this.errorRecargaMovimiento.set(false);
+      this.productoParaMovimiento.set(null);
+    } catch (error) {
+      this.service.triggerToast('ERROR', 'No se pudo actualizar la vista', this.service.mensajeError(error, 'El movimiento sí está registrado; puedes volver a actualizar sin duplicarlo.'));
+    } finally {
+      this.guardandoMovimiento.set(false);
+    }
+  }
+
+  nombreMotoIncidencia(incidencia: any): string {
+    const repartidor = this.service.repartidores().find(item => item.id === incidencia.repartidorId);
+    const vehiculo = this.service.vehiculos().find(item => item.id === incidencia.vehiculoId)
+      ?? this.service.vehiculos().find(item => item.id === repartidor?.vehiculoId);
+    return vehiculo ? this.service.nombreVehiculoVisible(vehiculo.id) : repartidor?.placaVehiculo ?? 'Vehículo sin identificar';
+  }
+
+  numeroPedidoIncidencia(incidencia: any): string {
+    const pedido = this.service.pedidos().find(item => item.id === incidencia.pedidoId);
+    return pedido ? this.service.etiquetaPedido(pedido) : incidencia.pedidoId || 'Sin pedido';
+  }
+
+  resultadoIncidencia(incidencia: any): string {
+    const pedido = this.service.pedidos().find(item => item.id === incidencia.pedidoId);
+    if (pedido?.estado === 'CANCELADO') return 'Pedido cancelado';
+    if (pedido?.modalidadReparto === 'MULTIPLE') {
+      const intentoCerrado = pedido.entregasParciales?.some(item => item.repartidorId === incidencia.repartidorId && ['RESUELTA', 'CANCELADA'].includes(item.estado));
+      const reasignada = pedido.entregasParciales?.some(item => item.repartidorId !== incidencia.repartidorId && ['ASIGNADA', 'PREPARADA', 'EN_CAMINO', 'ENTREGADA'].includes(item.estado));
+      if (intentoCerrado) return reasignada ? 'Intento cerrado · saldo reasignado' : 'Intento cerrado · saldo pendiente';
+    }
+    return incidencia.resultado ?? (incidencia.estado === 'CERRADA' ? 'Incidencia cerrada' : 'En revisión');
+  }
+
+  private filaIncidencia(incidencia: any): any {
+    return { ...incidencia, resultado: this.resultadoIncidencia(incidencia) };
+  }
+
+  private fechaLima(valor: string): string {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date(valor));
+  }
+
   seleccionarCliente(cliente: Cliente): void {
     this.selectedClienteId.set(cliente.id);
   }
@@ -282,7 +435,7 @@ export class SupervisorOperationsComponent implements OnInit {
   }
 
   usuarioDeCliente(cliente: Cliente): string {
-    return this.service.users().find(usuario => usuario.id === cliente.usuarioId)?.nombre ?? '';
+    return cliente.nombreNegocio || this.service.users().find(usuario => usuario.id === cliente.usuarioId)?.nombre || 'Cliente';
   }
 
 

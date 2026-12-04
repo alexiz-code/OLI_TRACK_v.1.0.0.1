@@ -89,7 +89,7 @@ public class ProductoController {
     }
 
     @GetMapping("/admin")
-    @PreAuthorize("hasRole('ADMINISTRADOR')")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR')")
     public Flux<ProductoDTO.Response> listarTodosAdmin() {
         return productoService.listar();
     }

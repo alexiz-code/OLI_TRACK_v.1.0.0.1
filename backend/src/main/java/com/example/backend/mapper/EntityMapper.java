@@ -46,7 +46,7 @@ public class EntityMapper {
         if (model == null) {
             return null;
         }
-        return new UbicacionDTO(model.getLatitud(), model.getLongitud());
+        return new UbicacionDTO(model.getLatitud(), model.getLongitud(), model.getActualizadoEn());
     }
 
     // ---------- Usuario ----------

@@ -622,3 +622,107 @@ test('mechanical incidence without eligible replacement retains unassigned balan
   expect(after.reservado).toBe(0);
   expect(after.cargado).toBe(before.cargado);
 });
+
+test('supervisor manages catalog, kardex, automatic orders, GPS and incidence reports', async ({ page, request }) => {
+  test.setTimeout(60_000);
+  const supervisorToken = await signIn(request, seed.users.supervisor.email);
+  const clientToken = await signIn(request, seed.users.clients[0].email);
+  const driverToken = await signIn(request, seed.users.drivers[0].email);
+
+  const productsResponse = await request.get(`${apiOrigin}/productos/admin`, { headers: { authorization: `Bearer ${supervisorToken}` } });
+  expect(productsResponse.status(), await productsResponse.text()).toBe(200);
+  const inventoriesBefore = await apiGet(request, '/inventario', supervisorToken);
+  const plantBefore = inventoriesBefore.find((item: any) => item.productoId === seed.product.id);
+  expect(plantBefore).toBeTruthy();
+
+  await login(page, seed.users.supervisor.email);
+  for (const tab of ['Bandeja', 'Alertas', 'Mapa', 'Kardex', 'Reportes']) await expect(page.getByRole('button', { name: tab })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Veh/ })).toBeVisible();
+  await page.getByRole('button', { name: /Cat/ }).click();
+  const productRow = page.locator('tr').filter({ hasText: 'Bolsa E2E 5 kg' }).first();
+  await expect(productRow).toBeVisible();
+  await productRow.getByRole('button', { name: 'Registrar stock' }).click();
+  await page.getByLabel('Cantidad de unidades').fill('3');
+  await page.getByLabel('Motivo').fill('Supervisor E2E stock entry');
+  await page.getByRole('button', { name: 'Registrar stock' }).last().click();
+  await expect(page.getByLabel('Cantidad de unidades')).toHaveCount(0);
+
+  const inventoriesAfterEntry = await apiGet(request, '/inventario', supervisorToken);
+  const plantAfterEntry = inventoriesAfterEntry.find((item: any) => item.productoId === seed.product.id);
+  expect(plantAfterEntry.stockActual).toBe(plantBefore.stockActual + 3);
+  const entryKardex = await apiGet(request, `/inventario/kardex?productoId=${seed.product.id}&ubicacionTipo=ALMACEN_PRINCIPAL`, supervisorToken);
+  expect(entryKardex.some((item: any) => item.tipoMovimiento === 'ENTRADA' && item.responsableId === seed.users.supervisor.id && item.motivo === 'Supervisor E2E stock entry')).toBeTruthy();
+
+  const vehicleId = seed.users.drivers[0].vehiculoId;
+  const vehicleStockBefore = await apiGet(request, '/vehiculos/' + vehicleId + '/stock', supervisorToken);
+  await page.getByRole('button', { name: 'Mapa' }).click();
+  const originSelect = page.getByRole('combobox').nth(1);
+  const driverOption = originSelect.locator('option').filter({ hasText: 'Repartidor E2E 1' }).first();
+  await originSelect.selectOption((await driverOption.getAttribute('value'))!);
+  await expect(page.getByText('Datos del repartidor')).toBeVisible();
+  await page.getByRole('button', { name: '+ Cargar stock' }).click();
+  const transferProductRow = page.getByText('Bolsa E2E 5 kg', { exact: true }).locator('../..');
+  await transferProductRow.locator('input[type=number]').fill('3');
+  await page.getByRole('button', { name: 'Confirmar carga' }).click();
+  await expect(page.getByText('TRANSFERENCIA DE STOCK')).toHaveCount(0);
+  const plantAfterTransfer = (await apiGet(request, '/inventario', supervisorToken)).find((item: any) => item.productoId === seed.product.id);
+  const vehicleStockAfter = await apiGet(request, `/vehiculos/${vehicleId}/stock`, supervisorToken);
+  expect(plantAfterTransfer.stockActual).toBe(plantAfterEntry.stockActual - 3);
+  expect(vehicleStockAfter.find((item: any) => item.productoId === seed.product.id).stockFisico)
+    .toBe(vehicleStockBefore.find((item: any) => item.productoId === seed.product.id).stockFisico + 3);
+  const transferKardex = await apiGet(request, `/inventario/kardex?productoId=${seed.product.id}`, supervisorToken);
+  expect(transferKardex.filter((item: any) => item.transferenciaId && item.motivo === 'Carga de planta a veh\u00edculo')).toHaveLength(2);
+
+  await page.getByRole('button', { name: 'Bandeja' }).click();
+  await page.locator('#cliente-pedido-supervisor').selectOption({ label: 'Bodega E2E Uno' });
+  await page.getByRole('button', { name: '+ Crear pedido' }).click();
+  const orderProduct = page.locator('article').filter({ hasText: 'Bolsa E2E 5 kg' }).last();
+  await expect(orderProduct).toBeVisible();
+  await orderProduct.getByRole('button', { name: '+' }).click();
+  await orderProduct.getByRole('button', { name: '+' }).click();
+  await page.getByRole('button', { name: 'Confirmar pedido' }).click();
+  await expect(page.getByText('Resumen del pedido')).toHaveCount(0);
+  const orders = await apiGet(request, '/pedidos', supervisorToken);
+  expect(orders).toHaveLength(1);
+  const order = orders[0];
+  expect(order.estadoAsignacion).toBeTruthy();
+  expect(order.repartidorId || order.entregasParciales?.length).toBeTruthy();
+  const drivers = await apiGet(request, '/repartidores', supervisorToken);
+  expect(drivers.some((item: any) => item.ubicacionActual?.latitud != null)).toBeTruthy();
+
+  await page.getByRole('button', { name: 'Mapa' }).click();
+  await page.getByRole('combobox').first().selectOption({ label: 'Bodega E2E Uno' });
+  await page.getByRole('button', { name: 'Comparar repartidores por tiempo' }).click();
+  await expect(page.getByText('Menor tiempo estimado por carretera')).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: '+ Crear pedido' }).click();
+  const mapOrderProduct = page.locator('article').filter({ hasText: 'Bolsa E2E 5 kg' }).last();
+  await expect(mapOrderProduct).toBeVisible();
+  await mapOrderProduct.getByRole('button', { name: '+' }).click();
+  await page.getByRole('button', { name: 'Confirmar pedido' }).click();
+  await expect(page.getByText('Resumen del pedido')).toHaveCount(0);
+  const ordersAfterMap = await apiGet(request, '/pedidos', supervisorToken);
+  expect(ordersAfterMap).toHaveLength(2);
+  const mapCreatedOrder = ordersAfterMap.find((item: any) => item.id !== order.id);
+  expect(mapCreatedOrder?.estadoAsignacion).toBeTruthy();
+  expect(mapCreatedOrder?.repartidorId || mapCreatedOrder?.entregasParciales?.length).toBeTruthy();
+
+  const description = 'Supervisor E2E incident report verification';
+  const incidence = await request.post(`${apiOrigin}/incidencias`, {
+    headers: { authorization: `Bearer ${supervisorToken}` },
+    data: { pedidoId: order.id, tipo: 'OTRO', descripcion: description, idempotencyKey: `supervisor-inc-${Date.now()}` },
+  });
+  expect(incidence.status(), await incidence.text()).toBe(201);
+  await page.getByRole('button', { name: 'Reportes' }).click();
+  const row = page.locator('tr').filter({ hasText: description }).first();
+  await expect(row).toBeVisible();
+  await expect(row.getByRole('cell').nth(1)).toContainText('#PED-');
+  await expect(row).toContainText('Repartidor E2E');
+  await expect(row).toContainText('Moto E2E');
+
+  for (const token of [clientToken, driverToken]) {
+    const inventoryResponse = await request.get(`${apiOrigin}/inventario`, { headers: { authorization: `Bearer ${token}` } });
+    const adminCatalogResponse = await request.get(`${apiOrigin}/productos/admin`, { headers: { authorization: `Bearer ${token}` } });
+    expect(inventoryResponse.status()).toBe(403);
+    expect(adminCatalogResponse.status()).toBe(403);
+  }
+});

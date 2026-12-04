@@ -25,4 +25,11 @@ public class UbicacionDTO {
     @DecimalMin(value = "-180.0", message = "La longitud debe ser >= -180")
     @DecimalMax(value = "180.0", message = "La longitud debe ser <= 180")
     private Double longitud;
+
+    private java.util.Date actualizadoEn;
+
+    public UbicacionDTO(Double latitud, Double longitud) {
+        this.latitud = latitud;
+        this.longitud = longitud;
+    }
 }

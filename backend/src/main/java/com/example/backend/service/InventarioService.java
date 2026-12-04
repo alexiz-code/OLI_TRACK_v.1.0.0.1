@@ -97,8 +97,9 @@ public class InventarioService {
         if (request.getCantidad() == null || request.getCantidad() <= 0) {
             return Mono.error(new OperacionInvalidaException("La cantidad debe ser mayor que cero"));
         }
-        return inventarioRepository.aplicarMovimientoManual(
-                        inventarioId, request.getTipo(), request.getCantidad(), request.getMotivo(), request.getOperacionId())
+        return com.example.backend.security.SecurityContextUtils.usuarioActual()
+                .flatMap(actual -> inventarioRepository.aplicarMovimientoManual(
+                        inventarioId, request.getTipo(), request.getCantidad(), request.getMotivo(), request.getOperacionId(), actual.getUid()))
                 .onErrorMap(error -> error instanceof IllegalStateException
                                 || error instanceof ArithmeticException,
                         error -> error instanceof ArithmeticException

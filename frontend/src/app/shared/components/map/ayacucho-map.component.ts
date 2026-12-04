@@ -153,7 +153,7 @@ export class AyacuchoMapComponent {
   );
 
   nombreCliente(cliente: Cliente): string {
-    return this.usuarios().find(usuario => usuario.id === cliente.usuarioId)?.nombre ?? 'Cliente';
+    return this.usuarios().find(usuario => usuario.id === cliente.usuarioId)?.nombre ?? cliente.nombreNegocio ?? 'Cliente';
   }
 
   telefonoCliente(cliente: Cliente): string {
@@ -1139,11 +1139,7 @@ private async initMap(): Promise<void> {
       if (requestId !== this.generacionSolicitudComparacion) return;
       this.comparacionRepartidores.set(result);
       if (!result.repartidorRecomendadoId) {
-        this.errorRuta.set(
-          result.estado === 'SIN_REPARTIDORES'
-            ? 'No hay repartidores disponibles con ubicación GPS.'
-            : 'No se encontró una ruta vial para los repartidores disponibles.'
-        );
+        this.errorRuta.set(this.diagnosticoComparacion(result));
       }
     } catch (error) {
       if (requestId === this.generacionSolicitudComparacion) {
@@ -1159,6 +1155,25 @@ private async initMap(): Promise<void> {
   nombreRepartidor(repartidorId: string): string {
     const repartidor = this.repartidores().find(item => item.id === repartidorId);
     return repartidor?.nombreUsuario || 'Repartidor no disponible';
+  }
+
+  private diagnosticoComparacion(result: ComparacionRepartidoresResponse): string {
+    if (result.repartidores.some(item => item.estado === 'SIN_RUTA')) {
+      return 'Hay repartidores elegibles, pero OSRM no encontró una ruta vial para este destino.';
+    }
+    const candidatos = this.repartidores().filter(item => item.activo && ['DISPONIBLE', 'EN_RUTA'].includes(item.estado));
+    const conCoordenadas = candidatos.filter(item => this.isValidCoordinate(item.ubicacionActual?.latitud, item.ubicacionActual?.longitud));
+    const gpsReciente = conCoordenadas.filter(item => {
+      const timestamp = item.ubicacionActual?.actualizadoEn;
+      return !!timestamp && Date.now() - new Date(timestamp).getTime() <= 10 * 60 * 1000;
+    });
+    const vehiculoOperativo = gpsReciente.filter(item => ['DISPONIBLE', 'EN_REPARTO'].includes(String(item.estadoVehiculo ?? '').toUpperCase()));
+    const causas: string[] = [];
+    if (candidatos.length === 0 || conCoordenadas.length === 0) causas.push('no hay GPS disponible');
+    else if (gpsReciente.length === 0) causas.push('GPS desactualizado (>10 min)');
+    if (gpsReciente.length > 0 && vehiculoOperativo.length === 0) causas.push('moto inactiva o no operativa');
+    if (gpsReciente.length > 0 && vehiculoOperativo.length > 0) causas.push('sin ruta OSRM disponible');
+    return `No se incluyeron repartidores en la comparación: ${causas.join('; ') || 'sin candidatos operativos'}.`;
   }
 
   private mensajeError(error: unknown): string {
