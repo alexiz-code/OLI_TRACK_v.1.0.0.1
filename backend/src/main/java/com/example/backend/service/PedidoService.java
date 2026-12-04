@@ -478,6 +478,7 @@ public class PedidoService {
         return Mono.zip(individuales.collectList(), entregaParcialRepository.findByRepartidorId(repartidorId)
                         .filter(entrega -> entrega.getEstado() != com.example.backend.model.EstadoEntregaParcial.ENTREGADA
                                 && entrega.getEstado() != com.example.backend.model.EstadoEntregaParcial.CANCELADA
+                                && entrega.getEstado() != com.example.backend.model.EstadoEntregaParcial.FALLIDA
                                 && entrega.getEstado() != com.example.backend.model.EstadoEntregaParcial.RESUELTA)
                         .collectList())
                 .flatMapMany(tupla -> {
@@ -839,7 +840,9 @@ public class PedidoService {
                     }
                     if (pedido.getEstado() != EstadoPedido.PENDIENTE
                             && pedido.getEstado() != EstadoPedido.CONFIRMADO
-                            && pedido.getEstado() != EstadoPedido.EN_PREPARACION) {
+                            && pedido.getEstado() != EstadoPedido.EN_PREPARACION
+                            && !(pedido.getModalidadReparto() == com.example.backend.model.ModalidadReparto.MULTIPLE
+                            && (pedido.getEstado() == EstadoPedido.ENTREGA_FALLIDA || pedido.getEstado() == EstadoPedido.EN_CAMINO))) {
                         return Mono.error(new OperacionInvalidaException(
                                 "El pedido ya no está disponible para asignación"));
                     }
@@ -855,11 +858,23 @@ public class PedidoService {
                                     .filter(repartidor -> repartidor.getEstado() == EstadoRepartidor.DISPONIBLE
                                             || repartidor.getEstado() == EstadoRepartidor.EN_RUTA))
                             .filter(Repartidor::isActivo)
+                            .filter(repartidor -> !repartidor.getId().equals(pedido.getUltimoRepartidorIncidenciaId()))
                             .filter(repartidor -> GpsElegibilidad.ubicacionReciente(
                                     repartidor.getUbicacionActual(), gpsMaxAgeMinutes))
                             .collectList()
                             .flatMap(disponibles -> ordenarCandidatosPorEta(disponibles, destino).collectList()
-                                    .flatMap(ordenados -> Flux.fromIterable(ordenados)
+                            .flatMap(ordenados -> {
+                                if (pedido.getModalidadReparto() == com.example.backend.model.ModalidadReparto.MULTIPLE) {
+                                    return entregaParcialRepository.findByPedidoId(pedidoId).collectList().flatMap(entregas -> {
+                                        java.util.Set<String> motosConIncidente = entregas.stream()
+                                                .filter(e -> e.getEstado() == com.example.backend.model.EstadoEntregaParcial.RESUELTA)
+                                                .map(EntregaParcial::getRepartidorId).collect(java.util.stream.Collectors.toSet());
+                                        List<Repartidor> elegibles = ordenados.stream()
+                                                .filter(r -> !motosConIncidente.contains(r.getId())).toList();
+                                        return intentarAsignacionMultiple(pedido, elegibles, ultimoRechazo.get());
+                                    });
+                                }
+                                return Flux.fromIterable(ordenados)
                                             .concatMap(repartidor -> asignarCandidatoAutomatico(pedidoId, repartidor.getId())
                                                     .doOnError(error -> log.debug(
                                                             "Candidato individual rechazado pedidoId={} repartidorId={} vehiculoId={} motivo={}",
@@ -869,19 +884,41 @@ public class PedidoService {
                                                                     ? guardarRechazoYContinuar(ultimoRechazo, error)
                                                                     : Mono.error(error)))
                                             .next()
-                                            .switchIfEmpty(Mono.defer(() -> intentarAsignacionMultiple(pedido, ordenados, ultimoRechazo.get())))));
+                                            .switchIfEmpty(Mono.defer(() -> intentarAsignacionMultiple(pedido, ordenados, ultimoRechazo.get())));
+                            }));
                 });
     }
 
     private Mono<PedidoDTO.Response> intentarAsignacionMultiple(
             Pedido pedido, List<Repartidor> candidatosOrdenados, AsignacionPendienteException ultimoRechazo) {
-        if (entregaParcialRepository == null || candidatosOrdenados.size() < 2) {
+        if (entregaParcialRepository == null || candidatosOrdenados.isEmpty()) {
             return Mono.error(ultimoRechazo != null ? ultimoRechazo
                     : new AsignacionPendienteException("SIN_REPARTIDORES", "No hay repartidores elegibles con GPS, vehículo, stock y ruta."));
         }
         return detallePedidoRepository.findByPedidoId(pedido.getId()).collectList().flatMap(detalles -> {
             Map<String, Integer> demanda = new LinkedHashMap<>();
+            if (pedido.getModalidadReparto() == com.example.backend.model.ModalidadReparto.MULTIPLE
+                    && pedido.getProgresoProductos() != null && !pedido.getProgresoProductos().isEmpty()) {
+                return entregaParcialRepository.findByPedidoId(pedido.getId()).collectList().flatMap(entregas -> {
+                    Map<String, Integer> asignadasActivas = new HashMap<>();
+                    entregas.stream().filter(e -> List.of("ASIGNADA", "PREPARADA", "EN_CAMINO").contains(e.getEstado().name()))
+                            .forEach(e -> e.getProductos().forEach(linea -> asignadasActivas.merge(linea.getProductoId(),
+                                    Math.max(0, linea.getCantidadAsignada() - linea.getCantidadEntregada()), Math::addExact)));
+                    pedido.getProgresoProductos().forEach(item -> {
+                        int sinEntregar = Math.max(0, item.getCantidadSolicitada() - item.getCantidadEntregada());
+                        int noAsignado = Math.max(0, sinEntregar - asignadasActivas.getOrDefault(item.getProductoId(), 0));
+                        if (noAsignado > 0) demanda.put(item.getProductoId(), noAsignado);
+                    });
+                    return planificarYReservarSaldo(pedido, candidatosOrdenados, ultimoRechazo, demanda);
+                });
+            }
             detalles.forEach(detalle -> demanda.merge(detalle.getProductoId(), detalle.getCantidad(), Math::addExact));
+            return planificarYReservarSaldo(pedido, candidatosOrdenados, ultimoRechazo, demanda);
+        });
+    }
+
+    private Mono<PedidoDTO.Response> planificarYReservarSaldo(Pedido pedido, List<Repartidor> candidatosOrdenados,
+            AsignacionPendienteException ultimoRechazo, Map<String, Integer> demanda) {
             if (demanda.isEmpty()) return Mono.error(new AsignacionPendienteException(
                     "PEDIDO_SIN_PRODUCTOS", "El pedido no contiene productos asignables."));
             return Flux.fromIterable(candidatosOrdenados)
@@ -928,7 +965,6 @@ public class PedidoService {
                                 })
                                 .flatMap(this::enriquecer);
                     });
-        });
     }
 
     private Mono<PedidoDTO.Response> guardarRechazoYContinuar(
@@ -1063,7 +1099,9 @@ public class PedidoService {
                 .filter(pedido -> !StringUtils.hasText(pedido.getRepartidorId()))
                 .filter(pedido -> pedido.getEstado() == EstadoPedido.PENDIENTE
                         || pedido.getEstado() == EstadoPedido.CONFIRMADO
-                        || pedido.getEstado() == EstadoPedido.EN_PREPARACION)
+                        || pedido.getEstado() == EstadoPedido.EN_PREPARACION
+                        || (pedido.getModalidadReparto() == com.example.backend.model.ModalidadReparto.MULTIPLE
+                        && pedido.getEstado() == EstadoPedido.ENTREGA_FALLIDA))
                 .filter(pedido -> !"REQUIERE_REVISION".equals(pedido.getEstadoAsignacion()))
                 .filter(pedido -> ignorarBackoff || pedido.getProximoIntentoAsignacion() == null
                         || !pedido.getProximoIntentoAsignacion().after(ahora))
@@ -1151,6 +1189,24 @@ public class PedidoService {
                                                       Rol rol) {
         if (rol != Rol.REPARTIDOR) {
             return cambiarEstado(pedidoId, nuevoEstado, comentario);
+        }
+
+        if (nuevoEstado == EstadoPedido.CANCELADO) {
+            return repartidorDe(uid).flatMap(repartidor -> buscar(pedidoId).flatMap(pedido -> {
+                if (pedido.getModalidadReparto() == com.example.backend.model.ModalidadReparto.MULTIPLE) {
+                    return entregaParcialRepository.findByPedidoId(pedidoId)
+                            .filter(entrega -> repartidor.getId().equals(entrega.getRepartidorId())
+                                    && entrega.getEstado() == com.example.backend.model.EstadoEntregaParcial.EN_CAMINO)
+                            .hasElements().flatMap(esSuEntregaActiva -> esSuEntregaActiva
+                                    ? cambiarEstado(pedidoId, EstadoPedido.CANCELADO, comentario)
+                                    : Mono.error(new ApiException(HttpStatus.FORBIDDEN,
+                                            "Solo el repartidor de una entrega activa puede solicitar la cancelación.")));
+                }
+                return verificarRepartidorAsignado(pedido, uid)
+                        .then(pedido.getEstado() == EstadoPedido.EN_CAMINO
+                                ? cambiarEstado(pedidoId, EstadoPedido.CANCELADO, comentario)
+                                : Mono.error(new OperacionInvalidaException("Solo se puede cancelar desde una entrega en camino.")));
+            }));
         }
 
         if (nuevoEstado != EstadoPedido.EN_CAMINO && nuevoEstado != EstadoPedido.ENTREGADO) {
@@ -1262,7 +1318,8 @@ public class PedidoService {
             };
             case EN_CAMINO -> new EstadoPedido[]{
                     EstadoPedido.ENTREGADO,
-                    EstadoPedido.ENTREGA_FALLIDA
+                    EstadoPedido.ENTREGA_FALLIDA,
+                    EstadoPedido.CANCELADO
             };
             case ENTREGA_FALLIDA -> new EstadoPedido[]{
                     EstadoPedido.EN_CAMINO,
@@ -1498,13 +1555,30 @@ public class PedidoService {
 
     public Mono<PedidoDTO.Response> registrarEntregaParcialFallida(
             String pedidoId, String entregaId, String uid, PedidoDTO.EntregaFallidaRequest request) {
-        return entregaParcialRepository.transicionar(pedidoId, entregaId, uid,
-                        com.example.backend.model.EstadoEntregaParcial.FALLIDA, request.getMotivo(), false)
+        if (request.getTipo() == null) {
+            return entregaParcialRepository.transicionar(pedidoId, entregaId, uid,
+                            com.example.backend.model.EstadoEntregaParcial.FALLIDA, request.getMotivo(), false)
+                    .flatMap(entrega -> repartidorRepository.iniciarSiguienteEntrega(entrega.getRepartidorId())
+                            .onErrorResume(error -> Mono.empty()).then(buscar(pedidoId))).flatMap(this::enriquecer);
+        }
+        boolean productoDanado = request.getTipo() == TipoIncidencia.PRODUCTO_DANADO;
+        boolean fallaVehiculo = request.getTipo() == TipoIncidencia.MECANICA
+                || request.getTipo() == TipoIncidencia.FALLA_MOTOR || request.getTipo() == TipoIncidencia.NEUMATICO
+                || request.getTipo() == TipoIncidencia.FRENOS || request.getTipo() == TipoIncidencia.PROBLEMA_ELECTRICO
+                || request.getTipo() == TipoIncidencia.ACCIDENTE;
+        String key = request.getIdempotencyKey() == null || request.getIdempotencyKey().isBlank()
+                ? "incidencia:" + entregaId : request.getIdempotencyKey();
+        return inventarioVehiculoRepository.liberarReservaIncidencia(pedidoId, entregaId, uid, request.getMotivo(), productoDanado, fallaVehiculo, key)
                 .flatMap(entrega -> repartidorRepository.iniciarSiguienteEntrega(entrega.getRepartidorId())
                         .onErrorResume(error -> {
-                            log.error("No se pudo avanzar la cola tras fallar entrega parcial {}", entregaId, error);
+                            log.error("No se pudo avanzar la cola tras cerrar por incidencia {}", entregaId, error);
                             return Mono.empty();
-                        }).then(buscar(pedidoId))).flatMap(this::enriquecer);
+                        }).then(asignarRepartidorAutomatico(pedidoId)
+                                .onErrorResume(error -> {
+                                    log.info("El saldo del pedido {} queda pendiente para el siguiente ciclo de asignación: {}",
+                                            pedidoId, error.getMessage());
+                                    return Mono.empty();
+                                })).then(buscar(pedidoId))).flatMap(this::enriquecer);
     }
 
     public Mono<PedidoDTO.Response> resolverEntregaParcialFallida(String pedidoId, String entregaId, String uid,
@@ -1534,9 +1608,15 @@ public class PedidoService {
     public Mono<PedidoDTO.Response> registrarEntregaFallida(String pedidoId,
                                                             String uid,
                                                             PedidoDTO.EntregaFallidaRequest request) {
+        if (request.getTipo() == null) return registrarEntregaFallidaManual(pedidoId, uid, request);
         return repartidorDe(uid)
                 .flatMap(repartidor -> buscar(pedidoId)
                         .flatMap(pedido -> {
+                            if (request.getIdempotencyKey() != null
+                                    && request.getIdempotencyKey().equals(pedido.getUltimaIncidenciaCierreId())) {
+                                return incidenciaService.obtenerPorId(request.getIdempotencyKey(), repartidor.getId())
+                                        .then(enriquecer(pedido));
+                            }
                             if (!repartidor.getId().equals(pedido.getRepartidorId())) {
                                 return Mono.error(new ApiException(
                                         HttpStatus.FORBIDDEN,
@@ -1544,7 +1624,8 @@ public class PedidoService {
                                 ));
                             }
 
-                            if (pedido.getEstado() != EstadoPedido.EN_CAMINO) {
+                            if (pedido.getEstado() != EstadoPedido.EN_CAMINO
+                                    && pedido.getEstado() != EstadoPedido.ENTREGA_FALLIDA) {
                                 return Mono.error(new OperacionInvalidaException(
                                         "Solo se puede registrar entrega fallida de un pedido EN_CAMINO"
                                 ));
@@ -1554,19 +1635,63 @@ public class PedidoService {
                                     ? request.getTipo()
                                     : TipoIncidencia.OTRO;
 
-                            return cambiarEstado(
-                                    pedidoId,
-                                    EstadoPedido.ENTREGA_FALLIDA,
-                                    request.getMotivo()
-                            ).flatMap(respuesta -> incidenciaService.registrar(
-                                    repartidor.getId(),
-                                    new IncidenciaDTO.CrearRequest(
-                                            pedidoId,
-                                            tipo,
-                                            "Entrega fallida: " + request.getMotivo()
-                                    )
-                            ).thenReturn(respuesta));
+                            Mono<Void> cerrarEstado = pedido.getEstado() == EstadoPedido.EN_CAMINO
+                                    ? cambiarEstado(pedidoId, EstadoPedido.ENTREGA_FALLIDA, request.getMotivo()).then()
+                                    : Mono.empty();
+                            String key = request.getIdempotencyKey() == null || request.getIdempotencyKey().isBlank()
+                                    ? "incidencia-" + UUID.randomUUID() : request.getIdempotencyKey();
+                            return cerrarEstado
+                                    .then(incidenciaService.registrar(repartidor.getId(), new IncidenciaDTO.CrearRequest(
+                                            pedidoId, tipo, "Entrega fallida: " + request.getMotivo(), key)))
+                                    .then(inventarioVehiculoRepository.liberarReserva(pedidoId,
+                                            tipo == TipoIncidencia.PRODUCTO_DANADO,
+                                            uid, "Incidencia " + tipo + ": " + request.getMotivo()))
+                                    .then(pedidoRepository.findById(pedidoId).flatMap(actual -> {
+                                        List<HistorialEstado> historial = actual.getHistorialEstados() == null
+                                                ? new ArrayList<>() : new ArrayList<>(actual.getHistorialEstados());
+                                        historial.add(new HistorialEstado(EstadoPedido.EN_PREPARACION, new Date(), uid,
+                                                "Intento cerrado por incidencia; saldo disponible para una nueva asignación."));
+                                        actual.setEstado(EstadoPedido.EN_PREPARACION);
+                                        actual.setRepartidorId(null);
+                                        actual.setEntregaAceptada(false);
+                                        actual.setUltimoRepartidorIncidenciaId(repartidor.getId());
+                                        actual.setUltimaIncidenciaCierreId(key);
+                                        actual.setHistorialEstados(historial);
+                                        return pedidoRepository.save(actual);
+                                    }))
+                                    .then(tipo == TipoIncidencia.MECANICA || tipo == TipoIncidencia.FALLA_MOTOR
+                                            || tipo == TipoIncidencia.NEUMATICO || tipo == TipoIncidencia.FRENOS
+                                            || tipo == TipoIncidencia.PROBLEMA_ELECTRICO || tipo == TipoIncidencia.ACCIDENTE
+                                            ? vehiculoRepository.findById(repartidor.getVehiculoId()).flatMap(vehiculo -> {
+                                                vehiculo.setEstadoOperativo("PENDIENTE_REVISION");
+                                                return vehiculoRepository.save(vehiculo);
+                                            }).then() : Mono.empty())
+                                    .then(repartidorRepository.limpiarEntregaActivaSiCoincide(repartidor.getId(), pedidoId))
+                                    .then(repartidorRepository.iniciarSiguienteEntrega(repartidor.getId())
+                                            .onErrorResume(error -> Mono.empty()))
+                                    .then(asignarRepartidorAutomatico(pedidoId).onErrorResume(error -> {
+                                        log.info("El pedido individual {} queda pendiente de reasignación: {}", pedidoId, error.getMessage());
+                                        return Mono.empty();
+                                    }))
+                                    .then(buscar(pedidoId)).flatMap(this::enriquecer);
                         }));
+    }
+
+    private Mono<PedidoDTO.Response> registrarEntregaFallidaManual(String pedidoId, String uid,
+            PedidoDTO.EntregaFallidaRequest request) {
+        return repartidorDe(uid).flatMap(repartidor -> buscar(pedidoId).flatMap(pedido -> {
+            if (!repartidor.getId().equals(pedido.getRepartidorId()))
+                return Mono.error(new ApiException(HttpStatus.FORBIDDEN,
+                        "Este pedido no está asignado al repartidor autenticado"));
+            if (pedido.getEstado() != EstadoPedido.EN_CAMINO)
+                return Mono.error(new OperacionInvalidaException("Solo se puede registrar entrega fallida durante la ruta."));
+            TipoIncidencia tipo = TipoIncidencia.OTRO;
+            String key = request.getIdempotencyKey() == null || request.getIdempotencyKey().isBlank()
+                    ? "incidencia-" + UUID.randomUUID() : request.getIdempotencyKey();
+            return cambiarEstado(pedidoId, EstadoPedido.ENTREGA_FALLIDA, request.getMotivo())
+                    .flatMap(response -> incidenciaService.registrar(repartidor.getId(), new IncidenciaDTO.CrearRequest(
+                            pedidoId, tipo, "Entrega fallida: " + request.getMotivo(), key)).thenReturn(response));
+        }));
     }
 
     public Mono<PedidoDTO.Response> calificar(String pedidoId,

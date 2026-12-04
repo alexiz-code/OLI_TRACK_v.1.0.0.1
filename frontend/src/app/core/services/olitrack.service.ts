@@ -1675,8 +1675,8 @@ async reloadClienteProfile(): Promise<void> {
     await this.patchPedido(pedidoId, `/entregas/${encodeURIComponent(entregaId)}/confirmar`);
   }
 
-  async registrarEntregaParcialFallida(pedidoId: string, entregaId: string, motivo: string): Promise<void> {
-    await this.patchPedido(pedidoId, `/entregas/${encodeURIComponent(entregaId)}/fallida`, { motivo });
+  async registrarEntregaParcialFallida(pedidoId: string, entregaId: string, motivo: string, tipo?: TipoIncidencia, idempotencyKey?: string): Promise<void> {
+    await this.patchPedido(pedidoId, `/entregas/${encodeURIComponent(entregaId)}/fallida`, { motivo, tipo, idempotencyKey });
   }
 
   async resolverEntregaParcial(pedidoId: string, entregaId: string, request: {
@@ -1689,7 +1689,8 @@ async reloadClienteProfile(): Promise<void> {
   async registrarEntregaFallida(
     pedidoId: string,
     motivo: string,
-    tipo?: TipoIncidencia
+    tipo?: TipoIncidencia,
+    idempotencyKey?: string
   ): Promise<void> {
 
     await this.patchPedido(
@@ -1697,7 +1698,8 @@ async reloadClienteProfile(): Promise<void> {
       '/entrega-fallida',
       {
         motivo,
-        tipo
+        tipo,
+        idempotencyKey
       }
     );
   }
@@ -1718,7 +1720,8 @@ async reloadClienteProfile(): Promise<void> {
   async registrarIncidencia(
     pedidoId: string,
     tipo: TipoIncidencia,
-    descripcion: string
+    descripcion: string,
+    idempotencyKey?: string
   ): Promise<void> {
 
     await this.post(
@@ -1726,7 +1729,8 @@ async reloadClienteProfile(): Promise<void> {
       {
         pedidoId,
         tipo,
-        descripcion
+        descripcion,
+        idempotencyKey
       }
     );
 

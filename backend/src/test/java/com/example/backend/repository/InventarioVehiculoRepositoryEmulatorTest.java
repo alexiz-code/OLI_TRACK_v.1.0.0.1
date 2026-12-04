@@ -1,6 +1,12 @@
 package com.example.backend.repository;
 
 import com.example.backend.model.InventarioVehiculo;
+import com.example.backend.model.EntregaParcial;
+import com.example.backend.model.EstadoEntregaParcial;
+import com.example.backend.model.LineaEntregaParcial;
+import com.example.backend.model.EstadoPedido;
+import com.example.backend.model.Pedido;
+import com.example.backend.model.ProgresoProductoPedido;
 import com.example.backend.util.Colecciones;
 import com.google.auth.oauth2.AccessToken;
 import com.google.auth.oauth2.GoogleCredentials;
@@ -85,6 +91,52 @@ class InventarioVehiculoRepositoryEmulatorTest {
         assertEquals("MOTO", entregaKardex.getString("ubicacionTipo"));
         assertEquals(1, firestore.collection(Colecciones.MOVIMIENTOS_INVENTARIO_VEHICULOS)
                 .whereEqualTo("productoId", product).get().get().size());
+    }
+
+    @Test
+    void incidenciaLiberaReservaSinAlterarFisicoYEsIdempotente() throws Exception {
+        String vehicle = "incident-vehicle-" + suffix;
+        String product = "incident-product-" + suffix;
+        String order = "incident-order-" + suffix;
+        String driver = "incident-driver-" + suffix;
+        String user = "incident-user-" + suffix;
+        String delivery = "incident-delivery-" + suffix;
+        String reserve = "incident-reserve-" + suffix;
+        crearStock(vehicle + "_" + product, vehicle, product, 9);
+        firestore.collection(Colecciones.INVENTARIO_VEHICULOS).document(vehicle + "_" + product)
+                .update("reservado", 4).get();
+        firestore.collection(Colecciones.USUARIOS).document(user).set(Map.of("activo", true, "rol", "REPARTIDOR")).get();
+        firestore.collection(Colecciones.REPARTIDORES).document(driver).set(Map.of(
+                "usuarioId", user, "vehiculoId", vehicle, "activo", true, "estado", "EN_RUTA", "entregaActivaId", delivery)).get();
+        firestore.collection(Colecciones.VEHICULOS).document(vehicle).set(Map.of(
+                "activo", true, "repartidorId", driver, "estadoOperativo", "EN_REPARTO")).get();
+        Pedido pedido = new Pedido(); pedido.setId(order); pedido.setEstado(EstadoPedido.EN_CAMINO);
+        pedido.setProgresoProductos(new java.util.ArrayList<>(java.util.List.of(
+                new ProgresoProductoPedido(product, 4, 4, 0, 4))));
+        firestore.collection(Colecciones.PEDIDOS).document(order).set(pedido).get();
+        EntregaParcial parte = new EntregaParcial(); parte.setId(delivery); parte.setPedidoId(order);
+        parte.setVehiculoId(vehicle); parte.setRepartidorId(driver); parte.setReservaId(reserve);
+        parte.setEstado(EstadoEntregaParcial.EN_CAMINO);
+        parte.setProductos(new java.util.ArrayList<>(java.util.List.of(new LineaEntregaParcial(product, 4, 0))));
+        firestore.collection(Colecciones.ENTREGAS_PARCIALES).document(delivery).set(parte).get();
+        firestore.collection(Colecciones.RESERVAS_STOCK).document(reserve).set(Map.of(
+                "pedidoId", order, "entregaId", delivery, "estado", "RESERVADA",
+                "cantidades", Map.of(product, 4))).get();
+
+        repository.liberarReservaIncidencia(order, delivery, user, "falla mecánica", false, false, "incident-op-" + suffix).block();
+        repository.liberarReservaIncidencia(order, delivery, user, "falla mecánica", false, false, "incident-op-" + suffix).block();
+
+        InventarioVehiculo actualizado = leerStock(vehicle + "_" + product);
+        assertEquals(9, actualizado.getStockFisico());
+        assertEquals(0, actualizado.getReservado());
+        assertEquals(9, actualizado.getDisponible());
+        assertEquals("LIBERADA_POR_INCIDENCIA", firestore.collection(Colecciones.RESERVAS_STOCK).document(reserve)
+                .get().get().getString("estado"));
+        assertEquals(EstadoEntregaParcial.RESUELTA, firestore.collection(Colecciones.ENTREGAS_PARCIALES)
+                .document(delivery).get().get().toObject(EntregaParcial.class).getEstado());
+        assertEquals(null, firestore.collection(Colecciones.REPARTIDORES).document(driver).get().get().getString("entregaActivaId"));
+        assertEquals(1, firestore.collection(Colecciones.KARDEX).whereEqualTo("entregaId", delivery)
+                .whereEqualTo("referenciaTipo", "INCIDENCIA").get().get().size());
     }
 
     @Test

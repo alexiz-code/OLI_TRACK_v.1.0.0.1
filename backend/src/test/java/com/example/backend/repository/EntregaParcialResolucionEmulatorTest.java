@@ -283,7 +283,7 @@ class EntregaParcialResolucionEmulatorTest {
     }
 
     @Test
-    void cancelarPedidoConEntregasParcialesSoloLiberaLasNoIniciadas() throws Exception {
+    void cancelarPedidoConEntregasParcialesLiberaTodasLasNoEntregadas() throws Exception {
         Fixture f = fixture("cancel-multiple");
         String delivery = "assigned-sibling-" + suffix;
         String reservation = "assigned-reservation-" + suffix;
@@ -307,10 +307,13 @@ class EntregaParcialResolucionEmulatorTest {
         repository.cancelarPlanMultiple(order).block();
 
         assertEquals("CANCELADO", firestore.collection(Colecciones.PEDIDOS).document(f.order()).get().get().getString("estado"));
-        assertEquals("RESERVADA", firestore.collection(Colecciones.RESERVAS_STOCK).document(f.reservation())
+        assertEquals("LIBERADA", firestore.collection(Colecciones.RESERVAS_STOCK).document(f.reservation())
                 .get().get().getString("estado"));
-        assertEquals(2, stock(f.sourceVehicle(), f.product()).getReservado(),
-                "la entrega fallida conserva stock protegido hasta resolución física");
+        assertEquals(0, stock(f.sourceVehicle(), f.product()).getReservado(),
+                "la cancelación libera el saldo pendiente y conserva las unidades físicas aptas en la moto");
+        assertEquals(2, stock(f.sourceVehicle(), f.product()).getStockFisico());
+        assertEquals(EstadoEntregaParcial.CANCELADA, firestore.collection(Colecciones.ENTREGAS_PARCIALES)
+                .document(f.delivery()).get().get().toObject(EntregaParcial.class).getEstado());
         assertEquals("LIBERADA", firestore.collection(Colecciones.RESERVAS_STOCK).document(reservation)
                 .get().get().getString("estado"));
         assertEquals(0, stock(f.targetVehicle(), f.product()).getReservado());

@@ -45,7 +45,7 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
   readonly tieneEntregasActivas = computed(() =>
     this.service.pedidos().some(pedido =>
       pedido.modalidadReparto === 'MULTIPLE'
-        ? (pedido.entregasParciales ?? []).some(entrega => !['ENTREGADA', 'CANCELADA', 'RESUELTA'].includes(entrega.estado))
+        ? (pedido.entregasParciales ?? []).some(entrega => !['ENTREGADA', 'CANCELADA', 'RESUELTA', 'FALLIDA'].includes(entrega.estado))
         : pedido.estado !== 'ENTREGADO' && pedido.estado !== 'CANCELADO'
     )
   );
@@ -60,7 +60,7 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
 
   readonly entregaActual = computed<Pedido | null>(() =>
     this.pedidosEnCola().find(pedido => this.estadoEntrega(pedido) === 'EN_CAMINO') ??
-    this.pedidosEnCola().find(pedido => !['ENTREGADO', 'CANCELADO', 'RESUELTA'].includes(this.estadoEntrega(pedido))) ?? null
+    this.pedidosEnCola().find(pedido => !['ENTREGADO', 'CANCELADO', 'RESUELTA', 'FALLIDA'].includes(this.estadoEntrega(pedido))) ?? null
   );
 
   readonly proximasEntregas = computed(() =>
@@ -142,12 +142,32 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     { value: 'PRODUCTO_DANADO', label: 'Producto dañado' },
     { value: 'DIRECCION_INCORRECTA', label: 'Dirección incorrecta' },
     { value: 'CLIENTE_AUSENTE', label: 'Cliente ausente' },
+    { value: 'RECHAZO_CLIENTE', label: 'Rechazo del cliente' },
     { value: 'OTRO', label: 'Otro' }
   ];
 
   motivoFallido = '';
   tipoIncidencia: TipoIncidencia = 'MECANICA';
   descripcionIncidencia = '';
+  resolucionIncidencia: 'REASIGNAR' | 'CANCELAR' | '' = '';
+  guardandoIncidencia = false;
+  private idempotencyKeyIncidencia = '';
+
+  resultadoIncidencia(): string {
+    if (['DIRECCION_INCORRECTA', 'CLIENTE_AUSENTE', 'RECHAZO_CLIENTE'].includes(this.tipoIncidencia))
+      return 'Se cancelará el pedido completo, se detendrán las reasignaciones y se conservará lo ya entregado.';
+    if (['MECANICA', 'PRODUCTO_DANADO'].includes(this.tipoIncidencia))
+      return this.tipoIncidencia === 'PRODUCTO_DANADO'
+        ? 'Se registrará como dañada toda la cantidad aún no entregada de esta moto, se liberará su reserva y se buscará otra moto para completar el pedido.'
+        : 'Se cerrará este intento, la mercancía apta volverá a estar disponible en esta moto y se buscará otra moto para la cantidad pendiente.';
+    if (this.tipoIncidencia === 'OTRO' || this.tipoIncidencia === 'OPERATIVO') {
+      if (!this.resolucionIncidencia) return 'Indica si corresponde reasignar la cantidad pendiente o cancelar todo el pedido.';
+      return this.resolucionIncidencia === 'CANCELAR'
+        ? 'Se cancelará el pedido completo y se conservará lo ya entregado.'
+        : 'Se cerrará este intento, se liberará la reserva sin alterar el stock físico y se buscará otra moto para la cantidad pendiente.';
+    }
+    return 'La incidencia quedará registrada para revisión; el pedido no se cancelará automáticamente.';
+  }
 
 
   async ngOnInit(): Promise<void> {
@@ -527,22 +547,37 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
 
     this.tipoIncidencia = 'MECANICA';
     this.descripcionIncidencia = '';
+    this.resolucionIncidencia = '';
+    this.idempotencyKeyIncidencia = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
     this.pedidoIncidencia.set(pedido);
   }
 
   async confirmarReporteIncidencia(): Promise<void> {
     const pedido = this.pedidoIncidencia();
     const descripcion = this.descripcionIncidencia.trim();
-    if (!pedido || !descripcion) {
+    if (!pedido || !descripcion || this.guardandoIncidencia) {
       return;
     }
 
+    const cancellation = ['DIRECCION_INCORRECTA', 'CLIENTE_AUSENTE', 'RECHAZO_CLIENTE'].includes(this.tipoIncidencia)
+      || ((this.tipoIncidencia === 'OTRO' || this.tipoIncidencia === 'OPERATIVO') && this.resolucionIncidencia === 'CANCELAR');
+    const retry = ['MECANICA', 'PRODUCTO_DANADO'].includes(this.tipoIncidencia)
+      || ((this.tipoIncidencia === 'OTRO' || this.tipoIncidencia === 'OPERATIVO') && this.resolucionIncidencia === 'REASIGNAR');
+    if ((this.tipoIncidencia === 'OTRO' || this.tipoIncidencia === 'OPERATIVO') && !this.resolucionIncidencia) return;
+
     try {
+      this.guardandoIncidencia = true;
       await this.service.registrarIncidencia(
         pedido.id,
         this.tipoIncidencia,
-        descripcion
+        descripcion,
+        this.idempotencyKeyIncidencia
       );
+      const detalle = this.entregaParcial(pedido);
+      if (cancellation) await this.service.changeOrderStatus(pedido.id, 'CANCELADO', descripcion);
+      else if (retry && detalle) await this.service.registrarEntregaParcialFallida(pedido.id, detalle.id, descripcion, this.tipoIncidencia, this.idempotencyKeyIncidencia);
+      else if (retry) await this.service.registrarEntregaFallida(pedido.id, descripcion, this.tipoIncidencia, this.idempotencyKeyIncidencia);
+      await this.service.reloadMisEntregas();
       this.pedidoIncidencia.set(null);
       this.descripcionIncidencia = '';
     } catch (error) {
@@ -555,6 +590,8 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
           'Verifica que el pedido esté asignado a tu cuenta y vuelve a intentarlo.'
         )
       );
+    } finally {
+      this.guardandoIncidencia = false;
     }
   }
 

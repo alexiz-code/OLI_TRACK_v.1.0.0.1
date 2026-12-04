@@ -3,6 +3,7 @@ export type TipoIncidencia =
   | 'PRODUCTO_DANADO'
   | 'DIRECCION_INCORRECTA'
   | 'CLIENTE_AUSENTE'
+  | 'RECHAZO_CLIENTE'
   | 'MECANICA'
   | 'TRAFICO'
   | 'OPERATIVO'

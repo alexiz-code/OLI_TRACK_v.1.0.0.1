@@ -82,7 +82,6 @@ public class PedidoDTO {
     /** Entrega fallida con su motivo (HU-098, HU-099). */
     @Data
     @NoArgsConstructor
-    @AllArgsConstructor
     public static class EntregaFallidaRequest {
 
         @NotBlank(message = "El motivo es obligatorio")
@@ -90,6 +89,13 @@ public class PedidoDTO {
 
         /** Si no se indica, se registra como OTRO. */
         private TipoIncidencia tipo;
+
+        private String idempotencyKey;
+
+        public EntregaFallidaRequest(String motivo, TipoIncidencia tipo) {
+            this.motivo = motivo;
+            this.tipo = tipo;
+        }
     }
 
     @Data

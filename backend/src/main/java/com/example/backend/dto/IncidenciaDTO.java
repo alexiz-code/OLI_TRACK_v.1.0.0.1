@@ -17,7 +17,6 @@ public class IncidenciaDTO {
 
     @Data
     @NoArgsConstructor
-    @AllArgsConstructor
     public static class CrearRequest {
 
         @NotBlank(message = "El pedidoId es obligatorio")
@@ -28,6 +27,19 @@ public class IncidenciaDTO {
 
         @NotBlank(message = "La descripción es obligatoria")
         private String descripcion;
+
+        private String idempotencyKey;
+
+        public CrearRequest(String pedidoId, TipoIncidencia tipo, String descripcion) {
+            this.pedidoId = pedidoId;
+            this.tipo = tipo;
+            this.descripcion = descripcion;
+        }
+
+        public CrearRequest(String pedidoId, TipoIncidencia tipo, String descripcion, String idempotencyKey) {
+            this(pedidoId, tipo, descripcion);
+            this.idempotencyKey = idempotencyKey;
+        }
     }
 
     @Data

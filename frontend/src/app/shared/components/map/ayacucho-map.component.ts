@@ -112,17 +112,17 @@ export class AyacuchoMapComponent {
 
   readonly pedidosActivosPrivados = computed(() => this.pedidos().filter(p =>
     ['CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado) &&
-    (!!p.repartidorId || (p.entregasParciales ?? []).some(e => !['ENTREGADA', 'CANCELADA', 'RESUELTA'].includes(e.estado)))));
+    (!!p.repartidorId || (p.entregasParciales ?? []).some(e => !['ENTREGADA', 'CANCELADA', 'RESUELTA', 'FALLIDA'].includes(e.estado)))));
 
   readonly esperandoAsignacion = computed(() => {
     const active = this.pedidos().filter(p => ['PENDIENTE', 'CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO', 'ENTREGA_FALLIDA'].includes(p.estado));
     return this.privateClientMode() && active.length > 0 && active.every(p => !p.repartidorId
-      && !(p.entregasParciales ?? []).some(e => !['ENTREGADA', 'CANCELADA', 'RESUELTA'].includes(e.estado)));
+      && !(p.entregasParciales ?? []).some(e => !['ENTREGADA', 'CANCELADA', 'RESUELTA', 'FALLIDA'].includes(e.estado)));
   });
 
   readonly esperandoGps = computed(() => this.privateClientMode() && this.pedidosActivosPrivados().some(p =>
     p.modalidadReparto === 'MULTIPLE'
-      ? (p.entregasParciales ?? []).some(e => !['ENTREGADA', 'CANCELADA', 'RESUELTA'].includes(e.estado) && !e.ubicacionRepartidor)
+      ? (p.entregasParciales ?? []).some(e => !['ENTREGADA', 'CANCELADA', 'RESUELTA', 'FALLIDA'].includes(e.estado) && !e.ubicacionRepartidor)
       : !this.repartidores().some(r => r.id === p.repartidorId && !!r.ubicacionActual)));
 
   readonly selectCliente = output<Cliente>();

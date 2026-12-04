@@ -571,6 +571,18 @@
             </select>
           </label>
 
+          @if (tipoIncidencia === 'OTRO' || tipoIncidencia === 'OPERATIVO') {
+            <label class="block text-xs font-bold text-slate-700">
+              Resultado para el pedido
+              <select [(ngModel)]="resolucionIncidencia" name="resolucionIncidencia" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm">
+                <option value="">Selecciona una decisión</option>
+                <option value="REASIGNAR">Reasignar la cantidad pendiente</option>
+                <option value="CANCELAR">Cancelar el pedido completo</option>
+              </select>
+            </label>
+          }
+          <p class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">{{ resultadoIncidencia() }}</p>
+
           <label class="block text-xs font-bold text-slate-700">
             Descripción
             <textarea
@@ -594,10 +606,10 @@
             <button
               type="button"
               (click)="confirmarReporteIncidencia()"
-              [disabled]="!descripcionIncidencia.trim()"
+              [disabled]="guardandoIncidencia || !descripcionIncidencia.trim() || ((tipoIncidencia === 'OTRO' || tipoIncidencia === 'OPERATIVO') && !resolucionIncidencia)"
               class="rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
             >
-              Enviar reporte
+              {{ guardandoIncidencia ? 'Enviando…' : 'Enviar reporte' }}
             </button>
           </div>
         </section>

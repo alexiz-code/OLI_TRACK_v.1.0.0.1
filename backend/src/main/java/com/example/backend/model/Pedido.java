@@ -91,6 +91,8 @@ public class Pedido implements EntidadFirestore {
     private String codigoMotivoAsignacion;
     private String detalleMotivoAsignacion;
     private String motivoAsignacion;
+    private String ultimoRepartidorIncidenciaId;
+    private String ultimaIncidenciaCierreId;
     private String operacionAsignacionId;
     private Integer intentosAsignacion;
     private Date ultimoIntentoAsignacion;

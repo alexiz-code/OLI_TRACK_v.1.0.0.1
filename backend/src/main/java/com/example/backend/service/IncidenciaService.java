@@ -85,11 +85,26 @@ public class IncidenciaService {
 
     /** Solo el repartidor asignado al pedido puede registrar una incidencia sobre él. */
     public Mono<IncidenciaDTO.Response> registrar(String repartidorId, IncidenciaDTO.CrearRequest request) {
+        if (request.getIdempotencyKey() != null && !request.getIdempotencyKey().isBlank()) {
+            if (!request.getIdempotencyKey().matches("[A-Za-z0-9_-]{12,80}"))
+                return Mono.error(new IllegalArgumentException("La clave idempotente de incidencia no es válida."));
+            return incidenciaRepository.findById(request.getIdempotencyKey())
+                    .flatMap(existing -> existing.getPedidoId().equals(request.getPedidoId())
+                            && repartidorId.equals(existing.getRepartidorId())
+                            ? Mono.just(mapper.toDTO(existing))
+                            : Mono.error(new ApiException(HttpStatus.FORBIDDEN,
+                                    "La clave idempotente pertenece a otra incidencia.")))
+                    .switchIfEmpty(Mono.defer(() -> registrarNueva(repartidorId, request)));
+        }
+        return registrarNueva(repartidorId, request);
+    }
+
+    private Mono<IncidenciaDTO.Response> registrarNueva(String repartidorId, IncidenciaDTO.CrearRequest request) {
         return pedidoRepository.findById(request.getPedidoId())
                 .switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Pedido", request.getPedidoId())))
                 .flatMap(pedido -> {
                     if (repartidorId.equals(pedido.getRepartidorId())) {
-                        return incidenciaRepository.save(mapper.toModel(request, repartidorId))
+                        return incidenciaRepository.save(nuevaIncidencia(request, repartidorId))
                                 .map(mapper::toDTO);
                     }
                     return entregaParcialRepository.findByPedidoId(pedido.getId())
@@ -101,7 +116,7 @@ public class IncidenciaService {
                             .switchIfEmpty(Mono.error(new OperacionInvalidaException(
                                     "Solo el repartidor asignado a una entrega activa puede registrar una incidencia")))
                             .flatMap(entrega -> {
-                                Incidencia incidencia = mapper.toModel(request, repartidorId);
+                                Incidencia incidencia = nuevaIncidencia(request, repartidorId);
                                 incidencia.setEntregaParcialId(entrega.getId());
                                 return incidenciaRepository.save(incidencia).map(mapper::toDTO);
                             });
@@ -112,8 +127,19 @@ public class IncidenciaService {
     public Mono<IncidenciaDTO.Response> registrarComoSupervisor(IncidenciaDTO.CrearRequest request) {
         return pedidoRepository.findById(request.getPedidoId())
                 .switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Pedido", request.getPedidoId())))
-                .flatMap(pedido -> incidenciaRepository.save(mapper.toModel(request, pedido.getRepartidorId())))
+                .flatMap(pedido -> incidenciaRepository.save(nuevaIncidencia(request, pedido.getRepartidorId())))
                 .map(mapper::toDTO);
+    }
+
+    private Incidencia nuevaIncidencia(IncidenciaDTO.CrearRequest request, String repartidorId) {
+        Incidencia incidencia = mapper.toModel(request, repartidorId);
+        String key = request.getIdempotencyKey();
+        if (key != null && !key.isBlank()) {
+            if (!key.matches("[A-Za-z0-9_-]{12,80}"))
+                throw new IllegalArgumentException("La clave idempotente de incidencia no es válida.");
+            incidencia.setId(key);
+        }
+        return incidencia;
     }
 
     public Mono<IncidenciaDTO.Response> obtenerPorId(String id, String repartidorId) {

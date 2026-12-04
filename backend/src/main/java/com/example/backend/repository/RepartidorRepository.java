@@ -37,6 +37,24 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
         return findByField("usuarioId", usuarioId).next();
     }
 
+    /** Clears only the exact active delivery being closed; a later assignment is never overwritten. */
+    public Mono<Void> limpiarEntregaActivaSiCoincide(String repartidorId, String entregaId) {
+        DocumentReference driverRef = collection().document(repartidorId);
+        return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(tx -> {
+            DocumentSnapshot driver = tx.get(driverRef).get();
+            if (!driver.exists() || !entregaId.equals(driver.getString("entregaActivaId"))) return null;
+            String vehicleId = driver.getString("vehiculoId");
+            DocumentReference vehicleRef = vehicleId == null ? null
+                    : firestore.collection(Colecciones.VEHICULOS).document(vehicleId);
+            DocumentSnapshot vehicle = vehicleRef == null ? null : tx.get(vehicleRef).get();
+            tx.update(driverRef, "entregaActivaId", null, "estado", EstadoRepartidor.DISPONIBLE.name());
+            if (vehicle != null && vehicle.exists() && "EN_REPARTO".equals(EstadoOperativoVehiculo.normalizar(
+                    EstadoOperativoVehiculo.resolver(vehicle.getString("estadoOperativo"), vehicle.getString("estado")))))
+                tx.update(vehicleRef, "estadoOperativo", "DISPONIBLE", "actualizadoEn", new java.util.Date());
+            return null;
+        })).then();
+    }
+
     /**
      * Aplica, sin reclamar ni cambiar el estado, los mismos requisitos persistentes
      * que se vuelven a comprobar al reservar el repartidor para un pedido.

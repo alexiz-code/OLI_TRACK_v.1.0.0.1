@@ -148,13 +148,6 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
     await expect(driverPage.getByText(new RegExp(`${delivery.productos[0].cantidadAsignada} asignadas`))).toBeVisible({ timeout: 15_000 });
     await expect(driverPage.getByText(new RegExp(`${delivery.productos[0].cantidadAsignada} unidades`))).toBeVisible();
     expect(delivery.estado).toBe('EN_CAMINO');
-    if (delivery === order.entregasParciales[0]) {
-      await driverPage.getByRole('button', { name: 'Reportar incidencia' }).click();
-      const incidenceDescription = driverPage.getByPlaceholder(/Describe brevemente/);
-      await expect(incidenceDescription).toBeVisible();
-      await incidenceDescription.fill('Incidencia E2E de verificación de la dirección.');
-      await driverPage.getByRole('button', { name: 'Enviar reporte' }).click();
-    }
     await driverPage.getByRole('button', { name: 'Marcar llegada' }).click();
     await driverPage.getByRole('button', { name: 'Confirmar entrega' }).click();
     await expect.poll(async () => {
@@ -231,10 +224,6 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
   expect(kardex.filter((movement: any) => movement.tipoMovimiento === 'SALIDA'
       && movement.motivo?.startsWith('ENTREGA PARCIAL'))
     .reduce((sum: number, movement: any) => sum + movement.cantidad, 0)).toBe(50);
-
-  const incidenceResponse = await request.get(`${apiOrigin}/incidencias`, { headers: { authorization: `Bearer ${adminToken}` } });
-  expect(incidenceResponse.ok()).toBeTruthy();
-  expect((await incidenceResponse.json()).some((incidence: any) => incidence.pedidoId === order.id)).toBeTruthy();
 
   const adminPage = await browser.newPage();
   await adminPage.setViewportSize({ width: 390, height: 844 });
@@ -418,13 +407,15 @@ test('pedido en efectivo 21 unidades muestra GPS y cobro de cada moto, sin acces
   expect(adminOrders[0].total).toBe(31.50);
 });
 
-test('entrega fallida e incidencia desde el repartidor; pérdida confirmada y autorización por rol', async ({ page, browser, request }) => {
+test('incidencia mecánica cierra el intento, reasigna el saldo y tolera envíos duplicados', async ({ page, request }) => {
   await createFiftyBagOrder(page);
   const { order, adminToken } = await loadAdminOrder(request);
   const failedDelivery = order.entregasParciales[0];
   const failedDriver = seed.users.drivers.find(driver => driver.repartidorId === failedDelivery.repartidorId)!;
   const otherDelivery = order.entregasParciales.find((delivery: any) => delivery.repartidorId !== failedDelivery.repartidorId)!;
   const otherDriver = seed.users.drivers.find(driver => driver.repartidorId === otherDelivery.repartidorId)!;
+  const failedQuantity = failedDelivery.productos.reduce((sum: number, line: any) =>
+    sum + line.cantidadAsignada - line.cantidadEntregada, 0);
 
   const client2Token = await signIn(request, seed.users.clients[1].email);
   const privateOrder = await request.get(`${apiOrigin}/pedidos/${order.id}`, { headers: { authorization: `Bearer ${client2Token}` } });
@@ -435,6 +426,16 @@ test('entrega fallida e incidencia desde el repartidor; pérdida confirmada y au
   expect(privateRoute.status()).toBe(403);
   const client2Orders = await apiGet(request, '/pedidos/mis-pedidos', client2Token);
   expect(client2Orders).toHaveLength(0);
+
+  const replacementStock = (await apiGet(request, `/vehiculos/${otherDelivery.vehiculoId}/stock`, adminToken))
+    .find((stock: any) => stock.productoId === seed.product.id);
+  const sourceStockBefore = (await apiGet(request, `/vehiculos/${failedDelivery.vehiculoId}/stock`, adminToken))
+    .find((stock: any) => stock.productoId === seed.product.id);
+  const stockDoc = `${otherDelivery.vehiculoId}_${seed.product.id}`;
+  await request.patch(`http://127.0.0.1:8080/v1/projects/demo-olitrack-integration/databases/(default)/documents/inventarioVehiculos/${stockDoc}?updateMask.fieldPaths=cargado`, {
+    headers: { authorization: 'Bearer owner' },
+    data: { fields: { cargado: { integerValue: String(replacementStock.cargado + failedQuantity) } } },
+  });
 
   await login(page, failedDriver.email);
   expect(failedDelivery.estado).toBe('EN_CAMINO');
@@ -448,47 +449,86 @@ test('entrega fallida e incidencia desde el repartidor; pérdida confirmada y au
 
   await page.getByRole('button', { name: 'Reportar incidencia' }).click();
   await page.getByPlaceholder(/Describe brevemente/).fill('Producto con daño visible durante la entrega de prueba.');
+  await page.getByLabel('Tipo de incidencia').selectOption({ index: 0 });
   await page.getByRole('button', { name: 'Enviar reporte' }).click();
-  await page.getByRole('button', { name: 'No se pudo entregar' }).click();
-  await page.getByPlaceholder(/ocurri.*cliente ausente/i).fill('Producto dañado; queda en custodia hasta evaluación.');
-  await page.getByRole('button', { name: 'Registrar', exact: true }).click();
-  await expect(page.getByText('FALLIDA', { exact: true })).toBeVisible();
+  await expect.poll(async () => {
+    const current = await apiGet(request, `/pedidos/${order.id}`, adminToken);
+    return current.entregasParciales.find((delivery: any) => delivery.id === failedDelivery.id)?.estado;
+  }).toBe('RESUELTA');
 
   const incidences = await apiGet(request, `/incidencias/pedido/${order.id}`, adminToken);
-  const stockBeforeResolution = (await apiGet(request, `/vehiculos/${failedDelivery.vehiculoId}/stock`, adminToken))
+  const incident = incidences.find((incidence: any) => incidence.descripcion.includes('daño visible'));
+  const sourceStock = (await apiGet(request, `/vehiculos/${failedDelivery.vehiculoId}/stock`, adminToken))
     .find((stock: any) => stock.productoId === seed.product.id);
-  const failedQuantity = failedDelivery.productos.reduce((sum: number, line: any) =>
-    sum + line.cantidadAsignada - line.cantidadEntregada, 0);
-  expect(incidences.some((incidence: any) => incidence.descripcion.includes('daño visible'))).toBeTruthy();
+  expect(incident).toBeTruthy();
+  expect(sourceStock.reservado).toBe(0);
+  expect(sourceStock.cargado).toBe(sourceStockBefore.cargado);
 
-  const adminPage = await browser.newPage();
-  await login(adminPage, seed.users.admin.email);
-  await adminPage.getByRole('button', { name: 'Pedidos' }).click();
-  await adminPage.getByRole('button', { name: 'Resolver entrega fallida' }).click();
-  const dialog = adminPage.getByRole('dialog');
-  await dialog.locator('select').selectOption('REGISTRAR_PERDIDA_O_DANO');
-  await dialog.getByPlaceholder(/Describe .*ocurri.*verific.*producto/i).fill('Pérdida/daño confirmada físicamente para la prueba local.');
-  await dialog.getByRole('checkbox').check();
-  await dialog.getByRole('button', { name: 'Confirmar resolución' }).click();
-
-  await expect(dialog).toBeHidden({ timeout: 15_000 });
   const after = await apiGet(request, `/pedidos/${order.id}`, adminToken);
   const resolved = after.entregasParciales.find((delivery: any) => delivery.id === failedDelivery.id);
   expect(resolved.estado).toBe('RESUELTA');
-  expect(resolved.resoluciones.at(-1)).toMatchObject({ accion: 'REGISTRAR_PERDIDA_O_DANO', confirmacionFisica: true });
-  const stockAfterResolution = (await apiGet(request, `/vehiculos/${failedDelivery.vehiculoId}/stock`, adminToken))
-    .find((stock: any) => stock.productoId === seed.product.id);
-  expect(stockAfterResolution.reservado).toBe(0);
-  expect(stockAfterResolution.cargado).toBe(stockBeforeResolution.cargado - failedQuantity);
-  const lossKardex = (await apiGet(request, `/inventario/producto/${seed.product.id}/kardex`, adminToken))
-    .find((movement: any) => movement.tipoMovimiento === 'SALIDA' && movement.cantidad === failedQuantity
-      && movement.motivo.includes('prueba local.'));
-  expect(lossKardex).toBeTruthy();
+  const replacement = after.entregasParciales.find((delivery: any) =>
+    delivery.id !== failedDelivery.id && delivery.id !== otherDelivery.id && delivery.repartidorId === otherDelivery.repartidorId);
+  expect(replacement).toBeTruthy();
+  expect(replacement.productos[0].cantidadAsignada).toBe(failedQuantity);
+  expect(after.entregasParciales).toHaveLength(3);
+  expect(after.estado).toBe('EN_CAMINO');
+
+  const failedDriverToken = await signIn(request, failedDriver.email);
+  const duplicateClose = () => request.patch(`${apiOrigin}/pedidos/${order.id}/entregas/${failedDelivery.id}/fallida`, {
+    headers: { authorization: `Bearer ${failedDriverToken}` },
+    data: { motivo: 'Reintento de la solicitud original', tipo: 'MECANICA', idempotencyKey: incident.id },
+  });
+  const duplicateResponses = await Promise.all([duplicateClose(), duplicateClose()]);
+  for (const response of duplicateResponses) expect(response.status(), await response.text()).toBe(200);
+  const afterDuplicate = await apiGet(request, `/pedidos/${order.id}`, adminToken);
+  expect(afterDuplicate.entregasParciales).toHaveLength(3);
+  const releaseKardex = (await apiGet(request, `/inventario/producto/${seed.product.id}/kardex`, adminToken))
+    .filter((movement: any) => movement.entregaId === failedDelivery.id && movement.tipoMovimiento === 'LIBERACION_RESERVA');
+  expect(releaseKardex).toHaveLength(1);
   const reserve = await request.get(`http://127.0.0.1:8080/v1/projects/demo-olitrack-integration/databases/(default)/documents/reservasStock/${failedDelivery.reservaId}`,
     { headers: { authorization: 'Bearer owner' } });
   expect(reserve.ok()).toBeTruthy();
-  expect((await reserve.json()).fields.estado.stringValue).toBe('PERDIDA');
-  await adminPage.close();
+  expect((await reserve.json()).fields.estado.stringValue).toBe('LIBERADA_POR_INCIDENCIA');
+});
+
+test('incidencia por dirección incorrecta después de llegada cancela el pedido dividido y conserva solo el ingreso entregado', async ({ page, browser, request }) => {
+  await createFiftyBagOrder(page);
+  const { order, adminToken } = await loadAdminOrder(request);
+  const entregada = order.entregasParciales[0];
+  const cancelada = order.entregasParciales.find((delivery: any) => delivery.id !== entregada.id)!;
+  const primerRepartidor = seed.users.drivers.find(driver => driver.repartidorId === entregada.repartidorId)!;
+  const segundoRepartidor = seed.users.drivers.find(driver => driver.repartidorId === cancelada.repartidorId)!;
+
+  await login(page, primerRepartidor.email);
+  await page.getByRole('button', { name: 'Confirmar entrega' }).click();
+  await expect.poll(async () => {
+    const current = await apiGet(request, `/pedidos/${order.id}`, adminToken);
+    return current.entregasParciales.find((delivery: any) => delivery.id === entregada.id)?.estado;
+  }).toBe('ENTREGADA');
+
+  const otherContext = await browser.newContext({ permissions: ['geolocation'], geolocation: { latitude: -13.1588, longitude: -74.2239 } });
+  const otherPage = await otherContext.newPage();
+  await login(otherPage, segundoRepartidor.email);
+  await otherPage.getByRole('button', { name: 'Marcar llegada' }).click();
+  await otherPage.getByRole('button', { name: 'Reportar incidencia' }).click();
+  await otherPage.getByLabel('Tipo de incidencia').selectOption({ index: 5 });
+  await expect(otherPage.getByText(/cancelará el pedido completo/i)).toBeVisible();
+  await otherPage.getByPlaceholder(/Describe brevemente/).fill('La dirección indicada no existe.');
+  await otherPage.getByRole('button', { name: 'Enviar reporte' }).click();
+
+  await expect.poll(async () => (await apiGet(request, `/pedidos/${order.id}`, adminToken)).estado).toBe('CANCELADO');
+  const cerrado = await apiGet(request, `/pedidos/${order.id}`, adminToken);
+  expect(cerrado.entregasParciales.find((delivery: any) => delivery.id === entregada.id).estado).toBe('ENTREGADA');
+  expect(cerrado.entregasParciales.find((delivery: any) => delivery.id === cancelada.id).estado).toBe('CANCELADA');
+  const stockSinEntregar = (await apiGet(request, `/vehiculos/${cancelada.vehiculoId}/stock`, adminToken))
+    .find((stock: any) => stock.productoId === seed.product.id);
+  expect(stockSinEntregar.reservado).toBe(0);
+  const income = await apiGet(request, '/reportes/ingresos-diarios-repartidor', adminToken);
+  const row = income.find((item: any) => item.repartidorId === entregada.repartidorId);
+  expect(row?.ingresosPedidos).toBeCloseTo(entregada.productos[0].cantidadAsignada * seed.product.unitPrice, 2);
+  expect(cerrado.total).toBe(500);
+  await otherContext.close();
 });
 
 test('una entrega ocupada queda en cola y sale automáticamente al liberar esa moto', async ({ page, request }) => {
@@ -550,4 +590,35 @@ test('formularios de contraseña y vistas públicas responden en móvil y escrit
   await expect(page.getByLabel('Contraseña')).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await expectNoHorizontalPageOverflow(page);
+});
+
+test('mechanical incidence without eligible replacement retains unassigned balance', async ({ page, request }) => {
+  await createFiftyBagOrder(page);
+  const { order, adminToken } = await loadAdminOrder(request);
+  const source = order.entregasParciales[0];
+  const other = order.entregasParciales[1];
+  const sourceDriver = seed.users.drivers.find(driver => driver.repartidorId === source.repartidorId)!;
+  const maintenance = await request.patch(
+    `http://127.0.0.1:8080/v1/projects/demo-olitrack-integration/databases/(default)/documents/vehiculos/${other.vehiculoId}?updateMask.fieldPaths=estadoOperativo`,
+    { headers: { authorization: 'Bearer owner' }, data: { fields: { estadoOperativo: { stringValue: 'EN_MANTENIMIENTO' } } } },
+  );
+  expect(maintenance.ok(), await maintenance.text()).toBeTruthy();
+  const before = (await apiGet(request, `/vehiculos/${source.vehiculoId}/stock`, adminToken))
+    .find((item: any) => item.productoId === seed.product.id);
+  const token = await signIn(request, sourceDriver.email);
+  const response = await request.patch(`${apiOrigin}/pedidos/${order.id}/entregas/${source.id}/fallida`, {
+    headers: { authorization: `Bearer ${token}` },
+    data: { motivo: 'Mechanical failure; no eligible replacement', tipo: 'MECANICA', idempotencyKey: 'e2e-no-replacement-incident-01' },
+  });
+  expect(response.ok(), await response.text()).toBeTruthy();
+
+  const current = await apiGet(request, `/pedidos/${order.id}`, adminToken);
+  expect(current.entregasParciales).toHaveLength(2);
+  expect(current.entregasParciales.find((item: any) => item.id === source.id)?.estado).toBe('RESUELTA');
+  expect(current.entregasParciales.find((item: any) => item.id === other.id)?.estado).toBe('EN_CAMINO');
+  expect(current.estado).toBe('EN_CAMINO');
+  const after = (await apiGet(request, `/vehiculos/${source.vehiculoId}/stock`, adminToken))
+    .find((item: any) => item.productoId === seed.product.id);
+  expect(after.reservado).toBe(0);
+  expect(after.cargado).toBe(before.cargado);
 });
