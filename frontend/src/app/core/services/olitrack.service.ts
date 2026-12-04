@@ -82,7 +82,17 @@ export class OlitrackService {
     const nombreUsuario = repartidor?.usuarioId
       ? this.users().find(usuario => usuario.id === repartidor.usuarioId)?.nombre
       : undefined;
-    return nombreUsuario || repartidor?.nombreUsuario || 'Repartidor no disponible';
+    return nombreUsuario || repartidor?.nombreUsuario || 'Repartidor sin nombre';
+  }
+
+  nombreVehiculoVisible(vehiculoId?: string): string {
+    if (!vehiculoId) return 'Vehículo sin identificar';
+    const vehiculo = this.vehiculos().find(item => item.id === vehiculoId);
+    if (!vehiculo) return 'Vehículo sin identificar';
+    const nombre = String(vehiculo.nombre || vehiculo.nombreVehiculo || '').trim();
+    const identificacion = [vehiculo.placa, [vehiculo.marca, vehiculo.modelo].filter(Boolean).join(' ')]
+      .filter(Boolean).join(' · ');
+    return nombre || identificacion || 'Vehículo sin identificar';
   }
 
   nombreProductoVisible(productoId?: string): string {
@@ -315,6 +325,8 @@ export class OlitrackService {
   readonly productividad =
     signal<Productividad[]>([]);
   readonly ingresosDiariosRepartidor = signal<any[]>([]);
+  /** Flota ya consultada por los paneles; evita resolver vehículos con una solicitud por fila. */
+  readonly vehiculos = signal<any[]>([]);
 
   readonly clienteProfile =
     signal<Cliente | null>(null);
@@ -904,7 +916,9 @@ export class OlitrackService {
   }
 
   async listarVehiculos(): Promise<any[]> {
-    return this.get<any[]>('/vehiculos');
+    const vehiculos = await this.get<any[]>('/vehiculos');
+    this.vehiculos.set(vehiculos ?? []);
+    return vehiculos ?? [];
   }
 
   async consultarKardex(filtros: { desde?: string; hasta?: string; productoId?: string; ubicacionTipo?: string; ubicacionId?: string; tipoMovimiento?: string }): Promise<Kardex[]> {

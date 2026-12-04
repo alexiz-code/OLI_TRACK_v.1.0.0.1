@@ -21,6 +21,8 @@ import org.springframework.stereotype.Repository;
 import org.springframework.beans.factory.annotation.Value;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.util.retry.Retry;
+import java.time.Duration;
 
 @Repository
 public class RepartidorRepository extends FirestoreRepository<Repartidor> {
@@ -100,8 +102,33 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             Repartidor repartidor = snapshot.toObject(Repartidor.class);
             boolean estadoAsignable = repartidor != null
                     && repartidor.getEstado() == EstadoRepartidor.DISPONIBLE;
+            String referenciaActiva = repartidor == null ? null : repartidor.getEntregaActivaId();
+            boolean referenciaTerminada = false;
+            if (referenciaActiva != null && !referenciaActiva.isBlank()) {
+                DocumentSnapshot pedidoReferenciado = transaction.get(
+                        firestore.collection(Colecciones.PEDIDOS).document(referenciaActiva)).get();
+                DocumentSnapshot entregaReferenciada = transaction.get(
+                        firestore.collection(Colecciones.ENTREGAS_PARCIALES).document(referenciaActiva)).get();
+                String estadoPedido = pedidoReferenciado.exists() ? pedidoReferenciado.getString("estado") : null;
+                String estadoEntrega = entregaReferenciada.exists() ? entregaReferenciada.getString("estado") : null;
+                // IDs de pedidos y entregas parciales viven en colecciones distintas:
+                // si existe la entrega referida, su propio estado decide si es terminal.
+                referenciaTerminada = entregaReferenciada.exists()
+                        ? EstadoEntregaParcial.ENTREGADA.name().equals(estadoEntrega)
+                                || EstadoEntregaParcial.CANCELADA.name().equals(estadoEntrega)
+                        : EstadoPedido.ENTREGADO.name().equals(estadoPedido)
+                                || EstadoPedido.CANCELADO.name().equals(estadoPedido);
+                if (!referenciaTerminada) {
+                    String codigo = pedidoReferenciado.exists() || entregaReferenciada.exists()
+                            ? "ENTREGA_ACTIVA" : "REFERENCIA_ACTIVA_NO_VERIFICABLE";
+                    throw new com.example.backend.exception.AsignacionPendienteException(codigo,
+                            pedidoReferenciado.exists() || entregaReferenciada.exists()
+                                    ? "El repartidor todavía tiene una entrega activa."
+                                    : "La referencia activa no se pudo verificar; se conserva por seguridad.");
+                }
+            }
             if (repartidor == null || !repartidor.isActivo() || !estadoAsignable
-                    || (repartidor.getEntregaActivaId() != null && !repartidor.getEntregaActivaId().isBlank())
+                    || (referenciaActiva != null && !referenciaActiva.isBlank() && !referenciaTerminada)
                     || repartidor.getVehiculoId() == null || repartidor.getVehiculoId().isBlank()
                     || repartidor.getUsuarioId() == null || repartidor.getUsuarioId().isBlank()) {
                 throw new IllegalStateException("Repartidor no elegible para recibir pedidos.");
@@ -164,10 +191,11 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             }
             long nuevoOrden = Math.addExact(ultimaSecuencia, 1L);
             migraciones.forEach(transaction::update);
-            transaction.update(ref, java.util.Map.of(
-                    "estado", EstadoRepartidor.EN_RUTA.name(),
-                    "ultimaOrdenEntrega", nuevoOrden
-            ));
+            java.util.Map<String, Object> cambiosRepartidor = new java.util.HashMap<>();
+            cambiosRepartidor.put("estado", EstadoRepartidor.EN_RUTA.name());
+            cambiosRepartidor.put("ultimaOrdenEntrega", nuevoOrden);
+            if (referenciaTerminada) cambiosRepartidor.put("entregaActivaId", null);
+            transaction.update(ref, cambiosRepartidor);
             if ("DISPONIBLE".equals(EstadoOperativoVehiculo.normalizar(estadoVehiculo))) {
                 transaction.update(vehicleRef, "estadoOperativo", "EN_REPARTO", "actualizadoEn", new java.util.Date());
             }
@@ -186,7 +214,19 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
             }
             transaction.update(ref, "estado", estado.name());
             return null;
-        })).then();
+        })).then().retryWhen(Retry.backoff(10, Duration.ofMillis(100))
+                .maxBackoff(Duration.ofSeconds(2))
+                .filter(RepartidorRepository::esConflictoTransitorioFirestore));
+    }
+
+    private static boolean esConflictoTransitorioFirestore(Throwable error) {
+        for (Throwable causa = error; causa != null; causa = causa.getCause()) {
+            if (causa instanceof com.google.api.gax.rpc.AbortedException) return true;
+            if (causa instanceof io.grpc.StatusRuntimeException status
+                    && (status.getStatus().getCode() == io.grpc.Status.Code.ABORTED
+                    || status.getStatus().getCode() == io.grpc.Status.Code.UNAVAILABLE)) return true;
+        }
+        return false;
     }
 
     /** Starts only the head of a driver's queue, atomically, after assignment or completion. */
@@ -292,7 +332,9 @@ public class RepartidorRepository extends FirestoreRepository<Repartidor> {
                 transaction.update(assignedVehicleRef, "estadoOperativo", "EN_REPARTO", "actualizadoEn", now);
             }
             return null;
-        })).then();
+        })).then().retryWhen(Retry.backoff(10, Duration.ofMillis(100))
+                .maxBackoff(Duration.ofSeconds(2))
+                .filter(RepartidorRepository::esConflictoTransitorioFirestore));
     }
 
     private boolean vehicleAllowsDelivery(DocumentSnapshot vehicle, String repartidorId) {

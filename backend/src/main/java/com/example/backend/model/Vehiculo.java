@@ -14,6 +14,7 @@ import java.util.Date;
 public class Vehiculo implements EntidadFirestore {
     @DocumentId
     private String id;
+    private String nombre;
     private String placa;
     private String descripcion;
     private String marca;

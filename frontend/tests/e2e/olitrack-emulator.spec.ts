@@ -143,6 +143,7 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
     }).toBeTruthy();
     await login(driverPage, driver!.email);
     await expectNoHorizontalPageOverflow(driverPage);
+    await expect(driverPage.getByText(`Mi vehículo · Moto E2E ${driverIndex + 1}`, { exact: true })).toBeVisible();
     await expect(driverPage.getByText('Bolsa E2E 5 kg', { exact: true })).toBeVisible({ timeout: 15_000 });
     await expect(driverPage.getByText(new RegExp(`${delivery.productos[0].cantidadAsignada} asignadas`))).toBeVisible({ timeout: 15_000 });
     await expect(driverPage.getByText(new RegExp(`${delivery.productos[0].cantidadAsignada} unidades`))).toBeVisible();
@@ -241,6 +242,9 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
   await expectNoHorizontalPageOverflow(adminPage);
   await adminPage.setViewportSize({ width: 1365, height: 900 });
   await expectNoHorizontalPageOverflow(adminPage);
+  await adminPage.getByRole('button', { name: 'Pedidos' }).click();
+  await expect(adminPage.getByText('Moto E2E 1', { exact: false }).first()).toBeVisible();
+  await expect(adminPage.getByText('Moto E2E 2', { exact: false }).first()).toBeVisible();
   await adminPage.getByRole('button', { name: 'Reportes' }).click();
   await expect(adminPage.getByText('Pedidos totales', { exact: true })).toBeVisible();
   await expect(adminPage.getByText('S/. 500.00', { exact: true }).first()).toBeVisible();
@@ -252,6 +256,8 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
   await expectNoHorizontalPageOverflow(supervisorPage);
   await expect(supervisorPage.getByText('Bandeja de Despacho y Supervisión')).toBeVisible();
   await expect(supervisorPage.getByText(/Reparto compartido · 2 motos/)).toBeVisible();
+  await expect(supervisorPage.getByText('Moto E2E 1', { exact: false }).first()).toBeVisible();
+  await expect(supervisorPage.getByText('Moto E2E 2', { exact: false }).first()).toBeVisible();
   await supervisorPage.close();
 });
 
@@ -276,6 +282,74 @@ test('administrador y supervisor crean pedidos rápidos con asignación automát
     });
     expect([404, 405]).toContain(manualAssign.status());
   }
+});
+
+test('confirmar un pedido individual libera la referencia activa y permite asignar el siguiente al mismo repartidor', async ({ request }) => {
+  test.setTimeout(90_000);
+  const adminToken = await signIn(request, seed.users.admin.email);
+  const clientToken = await signIn(request, seed.users.clients[0].email);
+  const crearPedido = () => request.post(`${apiOrigin}/pedidos`, {
+    headers: { authorization: `Bearer ${clientToken}` },
+    data: {
+      direccionEntrega: 'Bodega de prueba, Ayacucho',
+      ubicacionEntrega: { latitud: -13.1588, longitud: -74.2239 },
+      metodoPago: 'EFECTIVO',
+      productos: [{ productoId: seed.product.id, cantidad: 2 }],
+    },
+  });
+
+  const primeraRespuesta = await crearPedido();
+  expect(primeraRespuesta.ok(), await primeraRespuesta.text()).toBeTruthy();
+  const primeraCreada = await primeraRespuesta.json();
+  let primera: any;
+  await expect.poll(async () => {
+    const pedidos = await apiGet(request, '/pedidos', adminToken);
+    primera = pedidos.find((pedido: any) => pedido.id === primeraCreada.id);
+    return primera?.estado === 'EN_CAMINO' ? primera.repartidorId : null;
+  }, { timeout: 20_000, intervals: [100, 250, 500, 1000] }).toBeTruthy();
+  primera = (await apiGet(request, '/pedidos', adminToken)).find((pedido: any) => pedido.id === primeraCreada.id);
+  const repartidor = seed.users.drivers.find(driver => driver.repartidorId === primera.repartidorId)!;
+  const conductorAlterno = seed.users.drivers.find(driver => driver.repartidorId !== repartidor.repartidorId)!;
+  const bloqueoAlterno = await request.patch(`${apiOrigin}/vehiculos/${conductorAlterno.vehiculoId}/estado`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+    data: { estadoOperativo: 'MANTENIMIENTO', motivo: 'Aislar el repartidor de regresión del escenario' },
+  });
+  expect(bloqueoAlterno.ok(), await bloqueoAlterno.text()).toBeTruthy();
+
+  const driverToken = await signIn(request, repartidor.email);
+  const llegada = await request.patch(`${apiOrigin}/pedidos/${primera.id}/llegada`, {
+    headers: { authorization: `Bearer ${driverToken}` },
+  });
+  expect(llegada.ok(), await llegada.text()).toBeTruthy();
+  const confirmar = await request.patch(`${apiOrigin}/pedidos/${primera.id}/estado`, {
+    headers: { authorization: `Bearer ${driverToken}` },
+    data: { estado: 'ENTREGADO' },
+  });
+  expect(confirmar.ok(), await confirmar.text()).toBeTruthy();
+  await expect.poll(async () => {
+    const response = await request.get(`http://127.0.0.1:8080/v1/projects/demo-olitrack-integration/databases/(default)/documents/repartidores/${repartidor.repartidorId}`,
+      { headers: { authorization: 'Bearer owner' } });
+    if (!response.ok()) return 'ERROR';
+    return (await response.json()).fields?.entregaActivaId?.stringValue ?? null;
+  }, { timeout: 10_000, intervals: [100, 250, 500] }).toBeNull();
+
+  const segundaRespuesta = await crearPedido();
+  expect(segundaRespuesta.ok(), await segundaRespuesta.text()).toBeTruthy();
+  const segundaCreada = await segundaRespuesta.json();
+  await expect.poll(async () => {
+    const pedidos = await apiGet(request, '/pedidos', adminToken);
+    const segunda = pedidos.find((pedido: any) => pedido.id === segundaCreada.id);
+    return segunda?.repartidorId === repartidor.repartidorId && segunda?.estado === 'EN_CAMINO';
+  }, { timeout: 20_000, intervals: [100, 250, 500, 1000] }).toBeTruthy();
+
+  const driverOrders = await apiGet(request, '/pedidos/mis-entregas', driverToken);
+  expect(driverOrders.some((pedido: any) => pedido.id === segundaCreada.id)).toBeTruthy();
+  expect(driverOrders.find((pedido: any) => pedido.id === segundaCreada.id)?.repartidorId)
+    .toBe(repartidor.repartidorId);
+  const finalOrders = await apiGet(request, '/pedidos', adminToken);
+  const segunda = finalOrders.find((pedido: any) => pedido.id === segundaCreada.id);
+  expect(segunda.repartidorId).toBe(repartidor.repartidorId);
+  expect(segunda.estado).toBe('EN_CAMINO');
 });
 
 test('pedido en efectivo 21 unidades muestra GPS y cobro de cada moto, sin acceso a la ruta ajena', async ({ page, browser, request }) => {

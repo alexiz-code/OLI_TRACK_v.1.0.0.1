@@ -314,8 +314,8 @@
                   <div class="mt-4 space-y-2 text-sm">
 
                     <p>
-                      <strong>Placa:</strong>
-                      {{ repartidor.placaVehiculo }}
+                      <strong>Vehículo:</strong>
+                      {{ service.nombreVehiculoVisible(repartidor.vehiculoId) }}
                     </p>
 
                     <p>
@@ -532,6 +532,9 @@
                           >
                             {{ pedido.estado }}
                           </span>
+                          @if (pedido.repartidorId) {
+                            <p class="mt-1 text-xs text-blue-800">{{ repartidorDeVenta(pedido.repartidorId) }} · {{ placaDeEntrega(pedido.repartidorId) }}</p>
+                          }
                           @if (!pedido.repartidorId && pedido.estado !== 'ENTREGADO' && pedido.estado !== 'CANCELADO' && (pedido.detalleMotivoAsignacion || pedido.codigoMotivoAsignacion)) {
                             <p class="mt-1 max-w-xs text-xs text-amber-800">Asignación pendiente · {{ pedido.detalleMotivoAsignacion || pedido.codigoMotivoAsignacion }}</p>
                           }

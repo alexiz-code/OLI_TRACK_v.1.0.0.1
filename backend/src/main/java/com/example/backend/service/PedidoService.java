@@ -1352,9 +1352,26 @@ public class PedidoService {
                 .filter(pedido -> pedido.getEstado() != EstadoPedido.ENTREGADO
                         && pedido.getEstado() != EstadoPedido.CANCELADO)
                 .hasElements()
-                .flatMap(tienePedidosActivos -> tienePedidosActivos
-                        ? Mono.empty()
-                        : actualizarEstadoRepartidor(repartidorId, EstadoRepartidor.DISPONIBLE).then());
+                .flatMap(tienePedidosActivos -> tienePedidosActivos ? Mono.just(true)
+                        : entregaParcialRepository.findByRepartidorId(repartidorId)
+                                .filter(entrega -> entrega.getEstado() != com.example.backend.model.EstadoEntregaParcial.ENTREGADA
+                                        && entrega.getEstado() != com.example.backend.model.EstadoEntregaParcial.CANCELADA
+                                        && entrega.getEstado() != com.example.backend.model.EstadoEntregaParcial.RESUELTA)
+                                .hasElements())
+                .flatMap(tieneObligaciones -> {
+                    if (tieneObligaciones) return Mono.empty();
+                    return repartidorRepository.findById(repartidorId)
+                            .filter(Repartidor::isActivo)
+                            .flatMap(repartidor -> StringUtils.hasText(repartidor.getVehiculoId())
+                                    ? vehiculoRepository.findById(repartidor.getVehiculoId())
+                                            .filter(vehiculo -> vehiculo.isActivo()
+                                                    && repartidorId.equals(vehiculo.getRepartidorId())
+                                                    && com.example.backend.model.EstadoOperativoVehiculo.permiteAsignacion(
+                                                            com.example.backend.model.EstadoOperativoVehiculo.resolver(vehiculo.getEstadoOperativo(), null)))
+                                            .flatMap(vehiculo -> actualizarEstadoRepartidor(repartidorId,
+                                                    EstadoRepartidor.DISPONIBLE).then())
+                                    : Mono.empty());
+                });
     }
 
     private Mono<Void> reservarStockVehiculo(Pedido pedido) {

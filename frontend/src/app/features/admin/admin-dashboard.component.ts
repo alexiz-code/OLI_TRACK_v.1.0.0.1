@@ -497,6 +497,7 @@ export class AdminDashboardComponent {
           this.service.reloadClientes(),
 
           this.service.reloadRepartidores(),
+          this.service.listarVehiculos(),
 
           this.service.reloadPedidosAdmin(),
 
@@ -687,7 +688,11 @@ export class AdminDashboardComponent {
   }
 
   placaDeEntrega(repartidorId: string): string {
-    return this.service.repartidores().find(repartidor => repartidor.id === repartidorId)?.placaVehiculo ?? 'Sin placa';
+    const repartidor = this.service.repartidores().find(item => item.id === repartidorId);
+    const vehiculo = this.service.vehiculos().find(item => item.id === repartidor?.vehiculoId)
+      ?? this.service.vehiculos().find(item => item.repartidorId === repartidorId);
+    return vehiculo ? this.service.nombreVehiculoVisible(vehiculo.id)
+      : repartidor?.placaVehiculo || 'Vehículo sin identificar';
   }
 
   seleccionarRepartidor(

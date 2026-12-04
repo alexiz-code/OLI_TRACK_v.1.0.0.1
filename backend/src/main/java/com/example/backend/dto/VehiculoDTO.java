@@ -14,6 +14,7 @@ public class VehiculoDTO {
 
     @Data
     public static class CrearRequest {
+        private String nombre;
         @NotBlank(message = "La placa es obligatoria")
         private String placa;
         private String descripcion;
@@ -47,6 +48,7 @@ public class VehiculoDTO {
     @Data
     public static class Response {
         private String id;
+        private String nombre;
         private String placa;
         private String descripcion;
         private String repartidorId;

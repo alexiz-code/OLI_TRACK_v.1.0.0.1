@@ -50,16 +50,23 @@ class InventarioVehiculoRepositoryEmulatorTest {
         String vehicle = "veh-" + suffix;
         String product = "prod-" + suffix;
         String order = "order-" + suffix;
+        String driver = "driver-" + suffix;
         crearStock("legacy-id-" + suffix, vehicle, product, 10);
 
-        repository.reservarParaPedido(order, vehicle, "driver-" + suffix, Map.of(product, 3)).block();
-        repository.reservarParaPedido(order, vehicle, "driver-" + suffix, Map.of(product, 3)).block();
+        repository.reservarParaPedido(order, vehicle, driver, Map.of(product, 3)).block();
+        repository.reservarParaPedido(order, vehicle, driver, Map.of(product, 3)).block();
+        firestore.collection(Colecciones.REPARTIDORES).document(driver).set(Map.of(
+                "entregaActivaId", order, "estado", "EN_RUTA")).get();
         InventarioVehiculo reservado = leerStock("legacy-id-" + suffix);
         assertEquals(3, reservado.getReservado());
         assertEquals(7, reservado.getDisponible());
 
         repository.confirmarEntregaPedido(order).block();
         repository.confirmarEntregaPedido(order).block();
+        var repartidor = firestore.collection(Colecciones.REPARTIDORES).document(driver).get().get();
+        assertEquals(null, repartidor.getString("entregaActivaId"));
+        assertEquals("EN_RUTA", repartidor.getString("estado"),
+                "La transacción del kardex solo suelta la referencia; PedidoService decide disponibilidad operativa.");
         InventarioVehiculo entregado = leerStock("legacy-id-" + suffix);
         assertEquals(0, entregado.getReservado());
         assertEquals(3, entregado.getEntregado());

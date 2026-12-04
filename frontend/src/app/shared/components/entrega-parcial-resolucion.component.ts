@@ -17,7 +17,7 @@ import { OlitrackService } from '../../core/services/olitrack.service';
           <h3 class="text-lg font-black">Resolver entrega · pedido {{ service.etiquetaPedido(pedido()) }}</h3>
           <div class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">
             <p><b>Entrega fallida:</b> {{ entrega().id }}</p>
-            <p><b>Repartidor / moto:</b> {{ service.nombreRepartidorVisible(entrega().repartidorId) }} · {{ entrega().vehiculoId }}</p>
+            <p><b>Repartidor / moto:</b> {{ service.nombreRepartidorVisible(entrega().repartidorId) }} · {{ service.nombreVehiculoVisible(entrega().vehiculoId) }}</p>
             <p><b>Reserva protegida:</b> {{ entrega().reservaId }} · {{ entrega().reservaEstado || 'estado no disponible' }}</p>
             @for (linea of entrega().productos; track linea.productoId) {
               <p>{{ service.nombreProductoVisible(linea.productoId) }}: {{ linea.cantidadEntregada }}/{{ linea.cantidadAsignada }} entregadas · {{ linea.cantidadAsignada - linea.cantidadEntregada }} pendientes</p>
@@ -47,7 +47,7 @@ import { OlitrackService } from '../../core/services/olitrack.service';
               <select [(ngModel)]="nuevoRepartidorId" class="mt-1 w-full rounded-xl border p-2">
                 <option value="">Selecciona repartidor disponible</option>
                 @for (r of repartidoresDisponibles(); track r.id) {
-                  <option [value]="r.id">{{ service.nombreRepartidorVisible(r.id) }} · {{ r.vehiculoId }}</option>
+                  <option [value]="r.id">{{ service.nombreRepartidorVisible(r.id) }} · {{ service.nombreVehiculoVisible(r.vehiculoId) }}</option>
                 }
               </select>
             </label>

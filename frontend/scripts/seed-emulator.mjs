@@ -141,6 +141,7 @@ for (let index = 0; index < driverUsers.length; index += 1) {
   const vehicle = await api('/vehiculos', {
     method: 'POST', token: adminToken,
     body: {
+      nombre: `Moto E2E ${number}`,
       placa: `E2E-${number}`,
       descripcion: `Motocicleta de prueba ${number}`,
       marca: 'E2E', modelo: 'Test', tipo: 'MOTOCICLETA', color: 'Azul', anio: 2025,

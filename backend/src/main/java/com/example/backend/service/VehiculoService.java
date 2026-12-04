@@ -61,6 +61,8 @@ public class VehiculoService {
 
     public Mono<VehiculoDTO.Response> crear(VehiculoDTO.CrearRequest request) {
         Vehiculo vehiculo = new Vehiculo();
+        vehiculo.setNombre(request.getNombre() == null || request.getNombre().trim().isBlank()
+                ? null : request.getNombre().trim());
         vehiculo.setPlaca(request.getPlaca().trim().toUpperCase());
         vehiculo.setDescripcion(request.getDescripcion());
         vehiculo.setEstadoOperativo("DISPONIBLE");
@@ -77,6 +79,7 @@ public class VehiculoService {
         return SecurityContextUtils.usuarioActual().flatMap(actual -> autorizado(actual)
                 .then(vehiculoRepository.findById(id).switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Vehículo", id))))
                 .flatMap(v -> {
+                    if (request.getNombre() != null) v.setNombre(request.getNombre().trim().isBlank() ? null : request.getNombre().trim());
                     v.setPlaca(request.getPlaca().trim().toUpperCase()); v.setDescripcion(request.getDescripcion());
                     completarCampos(v, request); v.setActualizadoEn(new Date());
                     return vehiculoRepository.save(v).flatMap(guardado -> registrarHistorial(id, "EDICION", "Datos del vehículo actualizados", actual.getUid()).thenReturn(mapVehiculo(guardado)));
@@ -315,6 +318,7 @@ public class VehiculoService {
     private VehiculoDTO.Response mapVehiculo(Vehiculo vehiculo) {
         VehiculoDTO.Response response = new VehiculoDTO.Response();
         response.setId(vehiculo.getId());
+        response.setNombre(vehiculo.getNombre());
         response.setPlaca(vehiculo.getPlaca());
         response.setDescripcion(vehiculo.getDescripcion());
         response.setMarca(vehiculo.getMarca()); response.setModelo(vehiculo.getModelo()); response.setTipo(vehiculo.getTipo());

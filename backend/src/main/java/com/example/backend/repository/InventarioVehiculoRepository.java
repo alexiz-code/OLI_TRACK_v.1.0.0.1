@@ -426,7 +426,17 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 return null;
             }
             String estado = operacion.getString("estado");
+            String repartidorId = operacion.getString("repartidorId");
+            DocumentReference driverRef = repartidorId != null && !repartidorId.isBlank()
+                    ? firestore.collection(Colecciones.REPARTIDORES).document(repartidorId) : null;
+            DocumentSnapshot driverDoc = driverRef == null ? null : transaction.get(driverRef).get();
             if ("ENTREGADA".equals(estado)) {
+                // Recuperación idempotente: una confirmación anterior pudo cerrar la reserva
+                // antes de que el proceso alcanzara a soltar la referencia activa.
+                if (driverDoc != null && driverDoc.exists()
+                        && pedidoId.equals(driverDoc.getString("entregaActivaId"))) {
+                    transaction.update(driverRef, "entregaActivaId", null);
+                }
                 return null;
             }
             if (!"RESERVADA".equals(estado)) {
@@ -485,6 +495,12 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 transaction.set(stockRef, stock);
             }
             transaction.update(operacionRef, "estado", "ENTREGADA", "actualizadoEn", new Date());
+            // Solo se limpia la referencia si aún apunta al pedido que esta operación cierra.
+            // La lectura y la escritura son parte de la transacción que consume la reserva.
+            if (driverDoc != null && driverDoc.exists()
+                    && pedidoId.equals(driverDoc.getString("entregaActivaId"))) {
+                transaction.update(driverRef, "entregaActivaId", null);
+            }
             return null;
         })).then();
     }

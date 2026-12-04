@@ -60,6 +60,8 @@ class RepartidorQueueEmulatorTest {
         driver.setActivo(true); driver.setEstado(EstadoRepartidor.DISPONIBLE);
         driver.setUbicacionActual(new Ubicacion(-13.16, -74.22));
         firestore.collection(Colecciones.REPARTIDORES).document(driverId).set(driver).get();
+        firestore.collection(Colecciones.REPARTIDORES).document(driverId)
+                .update("entregaActivaId", orderId).get();
         firestore.collection(Colecciones.USUARIOS).document(userId)
                 .set(Map.of("activo", true, "rol", "REPARTIDOR")).get();
         firestore.collection(Colecciones.VEHICULOS).document(vehicleId).set(Map.of(
@@ -71,6 +73,8 @@ class RepartidorQueueEmulatorTest {
         firestore.collection(Colecciones.PEDIDOS).document(orderId)
                 .update("estado", EstadoPedido.ENTREGADO.name()).get();
         assertNotNull(repository.reclamarDisponible(driverId).block());
+        assertEquals(null, firestore.collection(Colecciones.REPARTIDORES).document(driverId)
+                .get().get().getString("entregaActivaId"));
     }
 
     @Test

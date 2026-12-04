@@ -254,7 +254,11 @@ export class SupervisorOperationsComponent implements OnInit {
   }
 
   placaEntrega(repartidorId: string): string {
-    return this.service.repartidores().find(item => item.id === repartidorId)?.placaVehiculo ?? 'Sin placa';
+    const repartidor = this.service.repartidores().find(item => item.id === repartidorId);
+    const vehiculo = this.service.vehiculos().find(item => item.id === repartidor?.vehiculoId)
+      ?? this.service.vehiculos().find(item => item.repartidorId === repartidorId);
+    return vehiculo ? this.service.nombreVehiculoVisible(vehiculo.id)
+      : repartidor?.placaVehiculo || 'Vehículo sin identificar';
   }
 
   seleccionarCliente(cliente: Cliente): void {
@@ -287,10 +291,10 @@ export class SupervisorOperationsComponent implements OnInit {
   // ============================================================
 
   async cargarBandeja(): Promise<void> {
-
-    await this.service.reloadPedidosAdmin(
-      this.filtroEstado
-    );
+    await Promise.all([
+      this.service.reloadPedidosAdmin(this.filtroEstado),
+      this.service.listarVehiculos()
+    ]);
 
   }
 
