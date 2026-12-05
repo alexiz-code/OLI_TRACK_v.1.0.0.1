@@ -53,8 +53,16 @@ Configura antes de iniciar Spring Boot:
 $env:ROUTING_ENGINE = 'VALHALLA' # VALHALLA u OSRM
 $env:VALHALLA_BASE_URL = 'http://127.0.0.1:8002'
 $env:VALHALLA_TIMEOUT_MS = '8000'
+$env:VALHALLA_USE_HIGHWAYS = '0.2' # 0.0–1.0; si se omite, OLITRACK usa 0.5
 $env:ROUTING_TIMEZONE = 'America/Lima'
 ```
+
+La preferencia se envía en `costing_options` bajo el perfil efectivo de cada solicitud
+(`auto` o `motorcycle`) y se comparte entre rutas del mapa, rutas por repartidor,
+comparaciones y cálculo de paradas en cola. El valor no altera las solicitudes OSRM.
+En Cloud Run, para activar la preferencia validada, configura la variable de entorno
+`VALHALLA_USE_HIGHWAYS=0.2` en el servicio que use Valhalla; no requiere cambiar el
+contrato Angular. El valor permitido es de 0 a 1 y el valor predeterminado es 0.5.
 
 Para volver a OSRM, configura `$env:ROUTING_ENGINE = 'OSRM'`; siguen vigentes `OSRM_BASE_URL`, `OSRM_IAM_ENABLED`, `OSRM_TIMEOUT_MS`, `OSRM_CONNECT_TIMEOUT_MS`, `OSRM_RESPONSE_TIMEOUT_MS`, `OSRM_RETRIES`, `OSRM_RETRY_BACKOFF_MS` y `OSRM_MAX_TABLE_CANDIDATES`.
 

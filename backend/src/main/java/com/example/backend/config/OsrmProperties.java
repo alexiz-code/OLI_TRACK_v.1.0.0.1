@@ -3,6 +3,8 @@ package com.example.backend.config;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
@@ -43,6 +45,9 @@ public class OsrmProperties {
     private String engine = "OSRM";
     private String valhallaBaseUrl = "http://127.0.0.1:8002";
     private long valhallaTimeoutMs = 8000;
+    @DecimalMin("0.0")
+    @DecimalMax("1.0")
+    private double valhallaUseHighways = 0.5;
     private String timezone = "America/Lima";
 
     public String getBaseUrl() {
@@ -92,6 +97,8 @@ public class OsrmProperties {
     public void setValhallaBaseUrl(String valhallaBaseUrl) { this.valhallaBaseUrl = valhallaBaseUrl; }
     public long getValhallaTimeoutMs() { return valhallaTimeoutMs; }
     public void setValhallaTimeoutMs(long valhallaTimeoutMs) { this.valhallaTimeoutMs = valhallaTimeoutMs; }
+    public double getValhallaUseHighways() { return valhallaUseHighways; }
+    public void setValhallaUseHighways(double valhallaUseHighways) { this.valhallaUseHighways = valhallaUseHighways; }
     public String getTimezone() { return timezone; }
     public void setTimezone(String timezone) { this.timezone = timezone; }
 }

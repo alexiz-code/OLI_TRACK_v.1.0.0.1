@@ -163,15 +163,9 @@ public class OsrmService {
     }
 
     private Mono<RutaDTO> calcularRutaValhalla(UbicacionDTO origen, UbicacionDTO destino, String profile) {
-        String localDeparture = LocalDateTime.now(ZoneId.of(properties.getTimezone()))
-                .format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"));
-        Map<String, Object> payload = Map.of(
-                "locations", List.of(
+        Map<String, Object> payload = valhallaPayload(List.of(
                         Map.of("lat", origen.getLatitud(), "lon", origen.getLongitud(), "type", "break"),
-                        Map.of("lat", destino.getLatitud(), "lon", destino.getLongitud(), "type", "break")),
-                "costing", profile,
-                "units", "kilometers",
-                "date_time", Map.of("type", 1, "value", localDeparture));
+                        Map.of("lat", destino.getLatitud(), "lon", destino.getLongitud(), "type", "break")), profile);
         return valhallaWebClient.post().uri("/route").contentType(MediaType.APPLICATION_JSON).bodyValue(payload)
                 .exchangeToMono(response -> {
                     if (response.statusCode().is5xxServerError()) {
@@ -186,6 +180,18 @@ public class OsrmService {
                         new OsrmOperationalException("ROUTING_NO_DISPONIBLE", HttpStatus.BAD_GATEWAY,
                                 "El servicio Valhalla no está disponible temporalmente.", true))
                 .map(response -> convertirRutaValhalla(response, profile));
+    }
+
+    /** Construye una solicitud Valhalla única para rutas simples y secuencias de cola. */
+    private Map<String, Object> valhallaPayload(List<Map<String, Object>> locations, String profile) {
+        String localDeparture = LocalDateTime.now(ZoneId.of(properties.getTimezone()))
+                .format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"));
+        return Map.of(
+                "locations", locations,
+                "costing", profile,
+                "costing_options", Map.of(profile, Map.of("use_highways", properties.getValhallaUseHighways())),
+                "units", "kilometers",
+                "date_time", Map.of("type", 1, "value", localDeparture));
     }
 
     private RutaDTO convertirRutaValhalla(JsonNode response, String profile) {
@@ -264,13 +270,10 @@ public class OsrmService {
         }
         paradas.forEach(OsrmService::validarCoordenadas);
         if (usaValhalla()) {
-            String localDeparture = LocalDateTime.now(ZoneId.of(properties.getTimezone()))
-                    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"));
             List<Map<String, Object>> locations = paradas.stream()
                     .map(point -> Map.<String, Object>of("lat", point.getLatitud(), "lon", point.getLongitud(), "type", "break"))
                     .toList();
-            Map<String, Object> payload = Map.of("locations", locations, "costing", profile, "units", "kilometers",
-                    "date_time", Map.of("type", 1, "value", localDeparture));
+            Map<String, Object> payload = valhallaPayload(locations, profile);
             return valhallaWebClient.post().uri("/route").contentType(MediaType.APPLICATION_JSON).bodyValue(payload)
                     .exchangeToMono(response -> {
                         if (response.statusCode().is5xxServerError()) return Mono.error(new OsrmOperationalException(

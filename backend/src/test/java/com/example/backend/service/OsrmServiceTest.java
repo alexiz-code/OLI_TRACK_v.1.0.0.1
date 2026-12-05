@@ -57,6 +57,23 @@ class OsrmServiceTest {
     }
 
     @Test
+    void usaPreferenciaDeAutopistasConfiguradaYConservaElDefault() {
+        OsrmProperties properties = new OsrmProperties();
+        assertEquals(0.5, properties.getValhallaUseHighways());
+        properties.setValhallaUseHighways(0.2);
+        assertEquals(0.2, properties.getValhallaUseHighways());
+        try (var validatorFactory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            var validator = validatorFactory.getValidator();
+            properties.setValhallaUseHighways(-0.01);
+            org.junit.jupiter.api.Assertions.assertTrue(validator.validate(properties).stream()
+                    .anyMatch(error -> error.getPropertyPath().toString().equals("valhallaUseHighways")));
+            properties.setValhallaUseHighways(1.01);
+            org.junit.jupiter.api.Assertions.assertTrue(validator.validate(properties).stream()
+                    .anyMatch(error -> error.getPropertyPath().toString().equals("valhallaUseHighways")));
+        }
+    }
+
+    @Test
     void convierteRespuestaValhallaEnContratoLeafletConEstimacionBase() {
         AtomicReference<String> method = new AtomicReference<>();
         AtomicReference<String> requestPath = new AtomicReference<>();
@@ -202,6 +219,7 @@ class OsrmServiceTest {
             properties.setEngine("VALHALLA");
             properties.setBaseUrl("http://127.0.0.1:1"); // OSRM deliberadamente no disponible.
             properties.setValhallaBaseUrl("http://127.0.0.1:" + valhalla.getAddress().getPort());
+            properties.setValhallaUseHighways(0.2);
             VehiculoRepository vehicles = mock(VehiculoRepository.class);
             Vehiculo moto = new Vehiculo();
             moto.setId("moto-1");
@@ -223,6 +241,8 @@ class OsrmServiceTest {
                     .verifyComplete();
 
             org.junit.jupiter.api.Assertions.assertTrue(payload.get().contains("\"costing\":\"motorcycle\""));
+            org.junit.jupiter.api.Assertions.assertTrue(payload.get()
+                    .contains("\"motorcycle\":{\"use_highways\":0.2}"), payload.get());
             int first = payload.get().indexOf("-13.16");
             int queued = payload.get().indexOf("-13.17");
             int destination = payload.get().indexOf("-13.18");
@@ -236,6 +256,8 @@ class OsrmServiceTest {
                     .verifyComplete();
             org.junit.jupiter.api.Assertions.assertTrue(payload.get().contains("\"costing\":\"auto\""),
                     "Una camioneta debe usar costing auto en la secuencia Valhalla");
+            org.junit.jupiter.api.Assertions.assertTrue(payload.get()
+                    .contains("\"auto\":{\"use_highways\":0.2}"), payload.get());
 
             moto.setTipo("HATCHBACK");
             StepVerifier.create(service.calcularDuracionSecuencial(List.of(
@@ -244,6 +266,8 @@ class OsrmServiceTest {
                     .verifyComplete();
             org.junit.jupiter.api.Assertions.assertTrue(payload.get().contains("\"costing\":\"auto\""),
                     "Un HATCHBACK registrado debe usar costing auto");
+            org.junit.jupiter.api.Assertions.assertTrue(payload.get()
+                    .contains("\"auto\":{\"use_highways\":0.2}"), payload.get());
         } finally {
             valhalla.stop(0);
         }
