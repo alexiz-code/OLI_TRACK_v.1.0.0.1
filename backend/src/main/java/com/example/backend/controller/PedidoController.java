@@ -273,7 +273,8 @@ public class PedidoController {
                                 request.getEstado(),
                                 request.getComentario(),
                                 actual.getUid(),
-                                actual.getRol()));
+                                actual.getRol(),
+                                request.getEntregaEsperadaId()));
     }
 
     // ============================================================
@@ -290,6 +291,12 @@ public class PedidoController {
                         pedidoService.registrarLlegada(
                                 id,
                                 actual.getUid()));
+    }
+
+    @GetMapping("/{id}/mi-intento")
+    @PreAuthorize("hasRole('REPARTIDOR')")
+    public Mono<PedidoService.IntentoSincronizable> miIntento(@PathVariable String id) {
+        return SecurityContextUtils.usuarioActual().flatMap(u -> pedidoService.consultarMiIntento(id, u.getUid()));
     }
 
     @PatchMapping("/{id}/entrega-fallida")

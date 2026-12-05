@@ -34,6 +34,7 @@ public class Incidencia implements EntidadFirestore {
     private TipoIncidencia tipo;
     private String descripcion;
     private EstadoIncidencia estado = EstadoIncidencia.ABIERTA;
+    private java.util.List<HistorialIncidencia> historialCambios = new java.util.ArrayList<>();
 
     @ServerTimestamp
     private Date creadoEn;

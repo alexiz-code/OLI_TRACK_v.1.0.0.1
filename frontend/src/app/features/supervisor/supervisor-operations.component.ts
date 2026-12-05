@@ -6,6 +6,8 @@ import { OlitrackService } from '../../core/services/olitrack.service';
 import { NavbarComponent } from '../../shared/components/navbar/navbar.component';
 import { AyacuchoMapComponent } from '../../shared/components/map/ayacucho-map.component';
 import { IncidenciasChartsComponent } from '../../shared/components/incidencias-charts.component';
+import { OperacionesPanelComponent } from '../../shared/components/operaciones-panel.component';
+import { PedidoHistorialComponent } from '../../shared/components/pedido-historial.component';
 import { PedidoEvidenciaComponent } from '../../shared/components/pedido-evidencia.component';
 import { PedidoAsignacionModalComponent } from '../../shared/components/pedido-asignacion-modal.component';
 import { KardexConsultaComponent } from '../../shared/components/kardex-consulta.component';
@@ -28,6 +30,7 @@ type Vista =
   | 'FLOTA'
   | 'CATALOGO'
   | 'KARDEX'
+  | 'SEGUIMIENTO'
   | 'REPORTES';
 
 @Component({
@@ -40,6 +43,8 @@ type Vista =
     NavbarComponent,
     AyacuchoMapComponent,
     IncidenciasChartsComponent,
+    OperacionesPanelComponent,
+    PedidoHistorialComponent,
     PedidoEvidenciaComponent,
     PedidoAsignacionModalComponent,
     KardexConsultaComponent,
@@ -270,6 +275,8 @@ export class SupervisorOperationsComponent implements OnInit {
     } else if (v === 'CATALOGO') {
       await this.actualizarCatalogo();
 
+    } else if (v === 'SEGUIMIENTO') {
+      await Promise.all([this.service.reloadRepartidores(), this.service.listarVehiculos(), this.service.reloadPedidosAdmin()]);
     } else if (v === 'REPORTES') {
 
       await Promise.all([

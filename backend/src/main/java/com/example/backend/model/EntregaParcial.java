@@ -24,6 +24,7 @@ public class EntregaParcial implements EntidadFirestore {
     private EstadoEntregaParcial estado = EstadoEntregaParcial.ASIGNADA;
     private String reservaId;
     private Date asignadoEn;
+    private Double tiempoEstimadoMinutos;
     private Date inicioOperativoEn;
     private Date llegadaEn;
     private Date entregadoEn;

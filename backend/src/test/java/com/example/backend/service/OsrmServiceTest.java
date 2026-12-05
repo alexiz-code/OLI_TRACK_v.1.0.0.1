@@ -48,6 +48,10 @@ class OsrmServiceTest {
         assertEquals("motorcycle", OsrmService.perfilVehiculo("MOTOCAR"));
         assertEquals("auto", OsrmService.perfilVehiculo("CAMIONETA"));
         assertEquals("auto", OsrmService.perfilVehiculo("CARRO"));
+        for (String type : List.of("SEDAN", "SEDÁN", "HATCHBACK", "STATION_WAGON", "STATION WAGON",
+                "SUV", "COUPE", "COUPÉ", "MULTIPROPOSITO", "MULTIPROPÓSITO")) {
+            assertEquals("auto", OsrmService.perfilVehiculo(type), type);
+        }
         org.junit.jupiter.api.Assertions.assertNull(OsrmService.perfilVehiculo("OTRO"));
         org.junit.jupiter.api.Assertions.assertNull(OsrmService.perfilVehiculo(null));
     }
@@ -232,6 +236,14 @@ class OsrmServiceTest {
                     .verifyComplete();
             org.junit.jupiter.api.Assertions.assertTrue(payload.get().contains("\"costing\":\"auto\""),
                     "Una camioneta debe usar costing auto en la secuencia Valhalla");
+
+            moto.setTipo("HATCHBACK");
+            StepVerifier.create(service.calcularDuracionSecuencial(List.of(
+                            new UbicacionDTO(-13.16, -74.22), new UbicacionDTO(-13.17, -74.23)), driver))
+                    .assertNext(minutes -> assertEquals(15.0, minutes))
+                    .verifyComplete();
+            org.junit.jupiter.api.Assertions.assertTrue(payload.get().contains("\"costing\":\"auto\""),
+                    "Un HATCHBACK registrado debe usar costing auto");
         } finally {
             valhalla.stop(0);
         }

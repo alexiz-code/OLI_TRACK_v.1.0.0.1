@@ -42,6 +42,8 @@
         <!-- NAVEGACIÓN -->
 
         <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" (click)="irA('SEGUIMIENTO')" [class]="clase('SEGUIMIENTO')"
+            class="px-3 py-1.5 rounded-xl text-xs">Seguimiento</button>
 
           <button
             type="button"
@@ -264,6 +266,7 @@
                          flex-wrap pt-2 border-t"
                 >
 
+                  <app-pedido-historial [pedidoId]="p.id" />
                   @if (p.evidenciaUrl) {
                     <app-pedido-evidencia
                       [pedidoId]="p.id"
@@ -388,6 +391,7 @@
       <!-- ========================================================= -->
 
       @if (vista() === 'ALERTAS') {
+        <app-operaciones-panel modo="alertas" />
 
         <div
           class="grid grid-cols-1 md:grid-cols-2 gap-4"
@@ -554,7 +558,17 @@
       <!-- REPORTES -->
       <!-- ========================================================= -->
 
+      @if (vista() === 'SEGUIMIENTO') {
+        <div class="space-y-4">
+          <app-incidencias-charts [modoBandeja]="true"
+            [incidencias]="service.incidencias()" [repartidores]="service.repartidores()"
+            [usuarios]="service.users()" [pedidos]="service.pedidos()" [vehiculos]="service.vehiculos()" />
+          <app-operaciones-panel modo="cola" />
+          <app-operaciones-panel modo="turno" />
+        </div>
+      }
       @if (vista() === 'REPORTES') {
+        <app-operaciones-panel modo="calidad" />
 
         <div class="space-y-4">
 
@@ -596,6 +610,9 @@
           <app-incidencias-charts
             [incidencias]="service.incidencias()"
             [repartidores]="service.repartidores()"
+            [usuarios]="service.users()"
+            [pedidos]="service.pedidos()"
+            [vehiculos]="service.vehiculos()"
           />
 
           <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">

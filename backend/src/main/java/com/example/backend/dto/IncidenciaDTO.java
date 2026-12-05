@@ -2,6 +2,7 @@ package com.example.backend.dto;
 
 import com.example.backend.model.EstadoIncidencia;
 import com.example.backend.model.TipoIncidencia;
+import com.example.backend.model.HistorialIncidencia;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.AllArgsConstructor;
@@ -71,9 +72,34 @@ public class IncidenciaDTO {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class CambiarEstadoRequest {
-
+        @NotNull(message = "El estado actual esperado es obligatorio")
+        private EstadoIncidencia estadoActual;
         @NotNull(message = "El estado es obligatorio")
         private EstadoIncidencia estado;
+        @NotBlank(message = "El motivo del cambio es obligatorio")
+        private String motivo;
+        @NotBlank(message = "El identificador de operación es obligatorio")
+        @jakarta.validation.constraints.Pattern(regexp = "[A-Za-z0-9_-]{12,80}")
+        private String operacionId;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class AccionesResponse {
+        private String incidenciaId;
+        private EstadoIncidencia estadoActual;
+        private java.util.List<AccionDisponible> acciones;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class AccionDisponible {
+        private EstadoIncidencia estadoDestino;
+        private String etiqueta;
+        private boolean disponible;
+        private String motivoBloqueo;
     }
 
     @Data
@@ -99,5 +125,8 @@ public class IncidenciaDTO {
         private String solucion;
         private String autorizadoPor;
         private Double costoReparacion;
+        private String entregaParcialId;
+        private com.example.backend.model.EstadoEntregaParcial estadoEntrega;
+        private java.util.List<HistorialIncidencia> historialCambios;
     }
 }

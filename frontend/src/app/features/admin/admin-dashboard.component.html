@@ -577,6 +577,7 @@
                         </td>
 
                         <td class="px-4 py-3">
+                          <app-pedido-historial [pedidoId]="pedido.id" />
                           @if (pedido.evidenciaUrl) {
                             <app-pedido-evidencia
                               [pedidoId]="pedido.id"
@@ -1106,6 +1107,7 @@
         @if (tab() === 'REPORTES') {
 
           <section class="space-y-6">
+            <app-operaciones-panel modo="calidad" />
 
             <div>
 
@@ -1123,6 +1125,8 @@
               [incidencias]="service.incidencias()"
               [repartidores]="service.repartidores()"
               [usuarios]="service.users()"
+              [pedidos]="service.pedidos()"
+              [vehiculos]="service.vehiculos()"
             />
 
             <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">

@@ -12,6 +12,7 @@ import { FormsModule } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
 
 import { OlitrackService } from '../../core/services/olitrack.service';
+import { BorradoresRepartoService } from './borradores-reparto.service';
 
 import { NavbarComponent } from '../../shared/components/navbar/navbar.component';
 
@@ -27,6 +28,7 @@ import {
 @Component({
   selector: 'app-driver-workspace',
   standalone: true,
+  providers: [BorradoresRepartoService],
 
   imports: [
     CommonModule,
@@ -38,6 +40,8 @@ import {
   templateUrl: './driver-workspace.component.html'
 })
 export class DriverWorkspaceComponent implements OnInit, OnDestroy {
+  readonly borradores = inject(BorradoresRepartoService);
+  private readonly alReconectar = () => void this.sincronizarBorradores();
 
   readonly service =
     inject(OlitrackService);
@@ -171,6 +175,10 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
 
 
   async ngOnInit(): Promise<void> {
+    if (typeof window !== 'undefined') {
+      this.borradores.cargar();
+      window.addEventListener('online', this.alReconectar);
+    }
     await Promise.all([this.service.reloadClientes(), this.service.reloadConfiguracion()]);
 
     try {
@@ -200,6 +208,7 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     }
 
     await this.cargarDatosComerciales();
+    void this.sincronizarBorradores();
     this.stockRefreshTimer = setInterval(() => {
       this.service.reloadMisEntregas().catch(() => undefined);
       const id = this.vehiculoAsignado()?.id;
@@ -311,6 +320,7 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    if (typeof window !== 'undefined') window.removeEventListener('online', this.alReconectar);
     if (this.stockRefreshTimer) clearInterval(this.stockRefreshTimer);
     this.limpiarFotoNegocioVisible();
   }
@@ -409,11 +419,24 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
 
     const pedido = this.service.pedidos().find(item => item.id === pedidoId);
     const entrega = pedido && this.entregaParcial(pedido);
+    if (estado === 'ENTREGADO' && pedido && typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.guardarConfirmacion(pedido);
+      return;
+    }
+    try {
     if (pedido?.modalidadReparto === 'MULTIPLE' && entrega) {
       if (estado === 'EN_CAMINO') await this.service.iniciarEntregaParcial(pedidoId, entrega.id);
       else await this.service.confirmarEntregaParcial(pedidoId, entrega.id);
     } else {
       await this.service.changeOrderStatus(pedidoId, estado);
+    }
+    } catch (error) {
+      if (estado === 'ENTREGADO' && pedido && error instanceof HttpErrorResponse && error.status === 0) {
+        this.guardarConfirmacion(pedido);
+        return;
+      }
+      this.service.triggerToast('ERROR', 'No se pudo cambiar la entrega', this.service.mensajeError(error));
+      return;
     }
 
     await this.service.reloadMisEntregas();
@@ -564,6 +587,10 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     const retry = ['MECANICA', 'PRODUCTO_DANADO'].includes(this.tipoIncidencia)
       || ((this.tipoIncidencia === 'OTRO' || this.tipoIncidencia === 'OPERATIVO') && this.resolucionIncidencia === 'REASIGNAR');
     if ((this.tipoIncidencia === 'OTRO' || this.tipoIncidencia === 'OPERATIVO') && !this.resolucionIncidencia) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.guardarIncidencia();
+      return;
+    }
 
     try {
       this.guardandoIncidencia = true;
@@ -581,6 +608,10 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
       this.pedidoIncidencia.set(null);
       this.descripcionIncidencia = '';
     } catch (error) {
+      if (error instanceof HttpErrorResponse && error.status === 0) {
+        this.guardarIncidencia();
+        return;
+      }
       console.error('Error al reportar la incidencia:', error);
       this.service.triggerToast(
         'ERROR',
@@ -592,6 +623,42 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
       );
     } finally {
       this.guardandoIncidencia = false;
+    }
+  }
+
+  guardarConfirmacion(pedido: Pedido): void {
+    try {
+      this.borradores.guardar(pedido, this.entregaParcial(pedido), { tipo: 'CONFIRMAR' });
+    } catch (error) {
+      this.service.triggerToast('ERROR', 'No se pudo guardar el borrador', String(error));
+    }
+  }
+
+  guardarIncidencia(): void {
+    const pedido = this.pedidoIncidencia();
+    const descripcion = this.descripcionIncidencia.trim();
+    const categoria = this.tipoIncidencia;
+    const ambigua = categoria === 'OTRO' || categoria === 'OPERATIVO';
+    if (!pedido || !descripcion || (ambigua && !this.resolucionIncidencia)) return;
+    const efecto = ambigua ? this.resolucionIncidencia || 'REGISTRAR'
+      : ['DIRECCION_INCORRECTA', 'CLIENTE_AUSENTE', 'RECHAZO_CLIENTE'].includes(categoria) ? 'CANCELAR'
+        : ['MECANICA', 'PRODUCTO_DANADO'].includes(categoria) ? 'REASIGNAR' : 'REGISTRAR';
+    try {
+      this.borradores.guardar(pedido, this.entregaParcial(pedido),
+        { tipo: 'INCIDENCIA', categoria, descripcion, efecto }, this.idempotencyKeyIncidencia);
+      this.pedidoIncidencia.set(null);
+    } catch (error) {
+      this.service.triggerToast('ERROR', 'No se pudo guardar el borrador', String(error));
+    }
+  }
+
+  async sincronizarBorradores(): Promise<void> {
+    try {
+      if (!this.borradores.borradores().some(b => b.estado === 'PENDIENTE')) return;
+      await this.borradores.sincronizar();
+      if (typeof navigator !== 'undefined' && navigator.onLine) await this.service.reloadMisEntregas();
+    } catch (error) {
+      this.service.triggerToast('ERROR', 'No se pudieron sincronizar los borradores', this.service.mensajeError(error));
     }
   }
 

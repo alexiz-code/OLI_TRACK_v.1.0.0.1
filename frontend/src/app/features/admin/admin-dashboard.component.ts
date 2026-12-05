@@ -20,6 +20,8 @@ import {
 import {  NavbarComponent} from '../../shared/components/navbar/navbar.component';
 import {  AyacuchoMapComponent} from '../../shared/components/map/ayacucho-map.component';
 import {  IncidenciasChartsComponent} from '../../shared/components/incidencias-charts.component';
+import { OperacionesPanelComponent } from '../../shared/components/operaciones-panel.component';
+import { PedidoHistorialComponent } from '../../shared/components/pedido-historial.component';
 import { PedidoEvidenciaComponent } from '../../shared/components/pedido-evidencia.component';
 import { PedidoAsignacionModalComponent } from '../../shared/components/pedido-asignacion-modal.component';
 import { KardexConsultaComponent } from '../../shared/components/kardex-consulta.component';
@@ -132,6 +134,8 @@ const CAMPO =
     AdminVehiclesComponent,
     EntregaParcialResolucionComponent,
     IncidenciasChartsComponent,
+    OperacionesPanelComponent,
+    PedidoHistorialComponent,
     PedidoEvidenciaComponent
   ],
 

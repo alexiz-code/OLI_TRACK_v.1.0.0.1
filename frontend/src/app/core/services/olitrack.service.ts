@@ -28,6 +28,8 @@ import {
 } from '../models/olitrack.models';
 
 import { environment } from '../../../environments/environment';
+import type { AccionesIncidencia } from '../models/incidencia.models';
+import type { AlertaOperativa, ComparacionEta, DeclaracionTurno, EventoPedido, Seguimiento, Turno } from '../models/operaciones.models';
 
 @Injectable({
   providedIn: 'root'
@@ -1601,7 +1603,8 @@ async reloadClienteProfile(): Promise<void> {
   async changeOrderStatus(
     pedidoId: string,
     nuevoEstado: EstadoPedido,
-    comentario?: string
+    comentario?: string,
+    entregaEsperadaId?: string
   ): Promise<void> {
 
     await this.patchPedido(
@@ -1609,7 +1612,8 @@ async reloadClienteProfile(): Promise<void> {
       '/estado',
       {
         estado: nuevoEstado,
-        comentario
+        comentario,
+        entregaEsperadaId
       }
     );
 
@@ -1758,17 +1762,60 @@ async reloadClienteProfile(): Promise<void> {
 
   async cambiarEstadoIncidencia(
     id: string,
-    estado: EstadoIncidencia
-  ): Promise<void> {
-
-    await this.patch(
+    estadoActual: EstadoIncidencia,
+    estado: EstadoIncidencia,
+    motivo: string,
+    operacionId: string
+  ): Promise<Incidencia> {
+    const actualizada = await this.patch<Incidencia>(
       `/incidencias/${id}/estado`,
       {
-        estado
+        estadoActual,
+        estado,
+        motivo,
+        operacionId
       }
     );
-
     await this.reloadIncidencias();
+    return actualizada;
+  }
+
+  async obtenerIncidencia(id: string): Promise<Incidencia> {
+    return this.get<Incidencia>(`/incidencias/${encodeURIComponent(id)}`);
+  }
+
+  async obtenerAccionesIncidencia(id: string): Promise<AccionesIncidencia> {
+    return this.get<AccionesIncidencia>(`/incidencias/${encodeURIComponent(id)}/acciones`);
+  }
+
+  accionesIncidenciasPendientes(): Promise<AccionesIncidencia[]> {
+    return this.get('/incidencias/acciones-pendientes');
+  }
+
+  seguimientoOperativo(): Promise<Seguimiento> {
+    return this.get('/operaciones/cola');
+  }
+
+  historialOperativo(id: string): Promise<EventoPedido[]> {
+    return this.get(`/operaciones/pedidos/${encodeURIComponent(id)}/historial`);
+  }
+
+  pedidoParaSincronizar(id: string): Promise<Pedido> {
+    return this.get(`/pedidos/${encodeURIComponent(id)}/mi-intento`);
+  }
+
+  turnoOperativo(fecha: string, repartidorId: string, vehiculoId: string, datos?: DeclaracionTurno): Promise<Turno> {
+    const query = new URLSearchParams({ fecha, repartidorId, vehiculoId });
+    const path = `/operaciones/turno?${query}`;
+    return datos ? this.put(path, datos) : this.get(path);
+  }
+
+  alertasOperativas(): Promise<AlertaOperativa[]> {
+    return this.get('/operaciones/alertas');
+  }
+
+  calidadEta(desde: string, hasta: string): Promise<ComparacionEta[]> {
+    return this.get('/operaciones/calidad-eta', new HttpParams({ fromObject: { desde, hasta } }));
   }
 
   // ============================================================

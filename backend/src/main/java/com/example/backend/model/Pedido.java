@@ -76,6 +76,7 @@ public class Pedido implements EntidadFirestore {
     private Date llegadaEn;
 
     private Integer tiempoEstimadoMinutos;
+    private Double etaRutaMinutos;
 
     /** Posición persistente de este pedido en la cola del repartidor asignado. */
     private Long ordenEntrega;

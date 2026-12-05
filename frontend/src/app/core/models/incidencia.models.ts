@@ -20,6 +20,39 @@ export interface Incidencia {
   estado: EstadoIncidencia;
   creadoEn: string;
   cerradoEn?: string;
+  entregaParcialId?: string;
+  estadoEntrega?: string;
+  vehiculoId?: string;
+  gravedad?: string;
+  puedeContinuarTrabajando?: boolean;
+  observaciones?: string;
+  evidencias?: string[];
+  diagnostico?: string;
+  solucion?: string;
+  autorizadoPor?: string;
+  costoReparacion?: number;
+  historialCambios?: HistorialIncidencia[];
+}
+
+export interface HistorialIncidencia {
+  estado: EstadoIncidencia;
+  fecha: string;
+  responsableId: string;
+  motivo: string;
+  operacionId?: string;
+}
+
+export interface AccionIncidencia {
+  estadoDestino: EstadoIncidencia;
+  etiqueta: string;
+  disponible: boolean;
+  motivoBloqueo?: string;
+}
+
+export interface AccionesIncidencia {
+  incidenciaId: string;
+  estadoActual: EstadoIncidencia;
+  acciones: AccionIncidencia[];
 }
 
 export interface IncidenciaCrearRequest {

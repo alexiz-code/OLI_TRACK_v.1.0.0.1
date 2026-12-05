@@ -38,7 +38,7 @@ public class IncidenciaController {
             Mono<IncidenciaDTO.Response> resultado = "REPARTIDOR".equals(actual.getRol().name())
                     ? repartidorService.obtenerPorUsuarioId(actual.getUid())
                             .flatMap(repartidor -> incidenciaService.registrar(repartidor.getId(), request))
-                    : incidenciaService.registrarComoSupervisor(request);
+                    : incidenciaService.registrarComoSupervisor(request, actual.getUid());
             return resultado.map(dto -> ResponseEntity.status(HttpStatus.CREATED).body(dto));
         });
     }
@@ -85,11 +85,24 @@ public class IncidenciaController {
                 });
     }
 
+    @GetMapping("/{id}/acciones")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR')")
+    public Mono<IncidenciaDTO.AccionesResponse> accionesDisponibles(@PathVariable String id) {
+        return incidenciaService.accionesDisponibles(id);
+    }
+
+    @GetMapping("/acciones-pendientes")
+    @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR')")
+    public Flux<IncidenciaDTO.AccionesResponse> accionesPendientes() {
+        return incidenciaService.accionesPendientes();
+    }
+
     @PatchMapping("/{id}/estado")
     @PreAuthorize("hasAnyRole('ADMINISTRADOR', 'SUPERVISOR')")
     public Mono<IncidenciaDTO.Response> cambiarEstado(@PathVariable String id,
                                                         @Valid @RequestBody IncidenciaDTO.CambiarEstadoRequest request) {
-        return incidenciaService.cambiarEstado(id, request.getEstado());
+        return SecurityContextUtils.usuarioActual()
+                .flatMap(actual -> incidenciaService.cambiarEstado(id, request, actual.getUid()));
     }
 
     @PatchMapping("/{id}/mantenimiento")

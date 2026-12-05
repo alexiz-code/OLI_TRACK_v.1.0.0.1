@@ -328,7 +328,8 @@ public class EntityMapper {
                 model.getCerradoEn(),
                 model.getVehiculoId(), model.getGravedad(), model.getPuedeContinuarTrabajando(),
                 model.getObservaciones(), model.getLatitud(), model.getLongitud(), model.getEvidencias(),
-                model.getDiagnostico(), model.getSolucion(), model.getAutorizadoPor(), model.getCostoReparacion()
+                model.getDiagnostico(), model.getSolucion(), model.getAutorizadoPor(), model.getCostoReparacion(),
+                model.getEntregaParcialId(), null, model.getHistorialCambios()
         );
     }
 

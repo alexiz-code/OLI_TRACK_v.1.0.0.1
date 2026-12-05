@@ -145,6 +145,7 @@ public class PedidoDTO {
         private EstadoPedido estado;
 
         private String comentario;
+        private String entregaEsperadaId;
     }
 
     /** Cuerpo para que el cliente califique un pedido ya ENTREGADO. */

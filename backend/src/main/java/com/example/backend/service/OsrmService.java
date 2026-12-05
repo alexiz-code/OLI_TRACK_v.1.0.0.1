@@ -151,7 +151,9 @@ public class OsrmService {
         if (tipo == null) return null;
         return switch (tipo.trim().toUpperCase(Locale.ROOT)) {
             case "MOTO", "MOTOCICLETA", "MOTORCYCLE", "MOTOCAR" -> "motorcycle";
-            case "CARRO", "AUTO", "AUTOMOVIL", "AUTOMÓVIL", "CAMIONETA", "CAR" -> "auto";
+            case "CARRO", "AUTO", "AUTOMOVIL", "AUTOMÓVIL", "CAMIONETA", "CAR",
+                    "SEDAN", "SEDÁN", "HATCHBACK", "STATION WAGON", "STATION_WAGON", "SUV",
+                    "COUPE", "COUPÉ", "MULTIPROPOSITO", "MULTIPROPÓSITO" -> "auto";
             default -> null;
         };
     }

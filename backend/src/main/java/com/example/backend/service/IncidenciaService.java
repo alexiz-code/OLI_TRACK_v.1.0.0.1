@@ -18,6 +18,7 @@ import com.example.backend.model.Rol;
 import com.example.backend.model.Usuario;
 import com.example.backend.model.Vehiculo;
 import com.example.backend.model.EstadoEntregaParcial;
+import com.example.backend.model.HistorialIncidencia;
 import org.springframework.stereotype.Service;
 import org.springframework.http.HttpStatus;
 import reactor.core.publisher.Flux;
@@ -72,6 +73,8 @@ public class IncidenciaService {
         incidencia.setGravedad(request.getGravedad()); incidencia.setPuedeContinuarTrabajando(request.getPuedeContinuarTrabajando());
         incidencia.setObservaciones(request.getObservaciones()); incidencia.setLatitud(request.getLatitud());
         incidencia.setLongitud(request.getLongitud()); incidencia.setEvidencias(request.getEvidencias() == null ? java.util.List.of() : request.getEvidencias());
+        incidencia.setHistorialCambios(new java.util.ArrayList<>(java.util.List.of(new HistorialIncidencia(
+                EstadoIncidencia.ABIERTA, new Date(), repartidorId, request.getDescripcion(), null))));
         return incidenciaRepository.registrarAveriaVehiculo(incidencia, !Boolean.TRUE.equals(request.getPuedeContinuarTrabajando()))
                 .flatMap(guardada -> {
             Mono<Void> notificar = usuarioRepository.findAll()
@@ -104,7 +107,9 @@ public class IncidenciaService {
                 .switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Pedido", request.getPedidoId())))
                 .flatMap(pedido -> {
                     if (repartidorId.equals(pedido.getRepartidorId())) {
-                        return incidenciaRepository.save(nuevaIncidencia(request, repartidorId))
+                        Incidencia incidencia = nuevaIncidencia(request, repartidorId);
+                        inicializarHistorial(incidencia, repartidorId, request.getDescripcion());
+                        return incidenciaRepository.save(incidencia)
                                 .map(mapper::toDTO);
                     }
                     return entregaParcialRepository.findByPedidoId(pedido.getId())
@@ -118,17 +123,27 @@ public class IncidenciaService {
                             .flatMap(entrega -> {
                                 Incidencia incidencia = nuevaIncidencia(request, repartidorId);
                                 incidencia.setEntregaParcialId(entrega.getId());
+                                inicializarHistorial(incidencia, repartidorId, request.getDescripcion());
                                 return incidenciaRepository.save(incidencia).map(mapper::toDTO);
                             });
                 });
     }
 
     /** El supervisor puede registrar una incidencia sobre cualquier pedido (HU-043). */
-    public Mono<IncidenciaDTO.Response> registrarComoSupervisor(IncidenciaDTO.CrearRequest request) {
+    public Mono<IncidenciaDTO.Response> registrarComoSupervisor(IncidenciaDTO.CrearRequest request, String actorId) {
         return pedidoRepository.findById(request.getPedidoId())
                 .switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Pedido", request.getPedidoId())))
-                .flatMap(pedido -> incidenciaRepository.save(nuevaIncidencia(request, pedido.getRepartidorId())))
+                .flatMap(pedido -> {
+                    Incidencia incidencia = nuevaIncidencia(request, pedido.getRepartidorId());
+                    inicializarHistorial(incidencia, actorId, request.getDescripcion());
+                    return incidenciaRepository.save(incidencia);
+                })
                 .map(mapper::toDTO);
+    }
+
+    private void inicializarHistorial(Incidencia incidencia, String actorId, String motivo) {
+        incidencia.setHistorialCambios(new java.util.ArrayList<>(java.util.List.of(new HistorialIncidencia(
+                EstadoIncidencia.ABIERTA, new Date(), actorId, motivo, incidencia.getId()))));
     }
 
     private Incidencia nuevaIncidencia(IncidenciaDTO.CrearRequest request, String repartidorId) {
@@ -152,7 +167,18 @@ public class IncidenciaService {
                     }
                     return Mono.just(incidencia);
                 })
-                .map(mapper::toDTO);
+                .flatMap(incidencia -> {
+                    IncidenciaDTO.Response response = mapper.toDTO(incidencia);
+                    if (incidencia.getEntregaParcialId() == null || incidencia.getEntregaParcialId().isBlank()) {
+                        return Mono.just(response);
+                    }
+                    return entregaParcialRepository.findById(incidencia.getEntregaParcialId())
+                            .map(entrega -> {
+                                response.setEstadoEntrega(entrega.getEstado());
+                                return response;
+                            })
+                            .defaultIfEmpty(response);
+                });
     }
 
     public Flux<IncidenciaDTO.Response> listar() {
@@ -179,18 +205,77 @@ public class IncidenciaService {
         return incidenciaRepository.findByRepartidorId(repartidorId).map(mapper::toDTO);
     }
 
-    public Mono<IncidenciaDTO.Response> cambiarEstado(String id, EstadoIncidencia estado) {
+    public Mono<IncidenciaDTO.Response> cambiarEstado(String id, IncidenciaDTO.CambiarEstadoRequest request, String actorId) {
+        if (request.getMotivo() == null || request.getMotivo().isBlank())
+            return Mono.error(new OperacionInvalidaException("El motivo del cambio es obligatorio."));
+        return incidenciaRepository.transicionarEstado(id, request.getEstadoActual(), request.getEstado(), actorId,
+                request.getMotivo(), request.getOperacionId()).map(mapper::toDTO);
+    }
+
+    public Mono<IncidenciaDTO.AccionesResponse> accionesDisponibles(String id) {
         return incidenciaRepository.findById(id)
                 .switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Incidencia", id)))
-                .flatMap(incidencia -> {
-                    incidencia.setEstado(estado);
-                    if (estado == EstadoIncidencia.CERRADA) {
-                        incidencia.setCerradoEn(new Date());
-                    }
-                    return incidenciaRepository.save(incidencia);
-                })
-                .map(mapper::toDTO);
+                .flatMap(this::accionesDisponibles);
     }
+
+    public Flux<IncidenciaDTO.AccionesResponse> accionesPendientes() {
+        return incidenciaRepository.findByEstado(EstadoIncidencia.EN_REVISION).flatMap(this::accionesDisponibles, 8);
+    }
+
+    private Mono<IncidenciaDTO.AccionesResponse> accionesDisponibles(Incidencia incidencia) {
+                    String id = incidencia.getId();
+                    if (incidencia.getEstado() == EstadoIncidencia.ABIERTA) {
+                        return Mono.just(new IncidenciaDTO.AccionesResponse(id, incidencia.getEstado(), java.util.List.of(
+                                new IncidenciaDTO.AccionDisponible(EstadoIncidencia.EN_REVISION, "Pasar a revisión", true, null),
+                                new IncidenciaDTO.AccionDisponible(EstadoIncidencia.CERRADA, "Cerrar caso", false,
+                                        "Primero registra la revisión del caso."))));
+                    }
+                    if (incidencia.getEstado() == EstadoIncidencia.EN_REVISION) {
+                        return validarCierreDisponible(incidencia).map(resultado ->
+                                new IncidenciaDTO.AccionesResponse(id, incidencia.getEstado(), java.util.List.of(
+                                        new IncidenciaDTO.AccionDisponible(EstadoIncidencia.EN_REVISION,
+                                                "Pasar a revisión", false, "El caso ya está en revisión."),
+                                        new IncidenciaDTO.AccionDisponible(EstadoIncidencia.CERRADA, "Cerrar caso",
+                                                resultado.disponible(), resultado.motivo()))));
+                    }
+                    return Mono.just(new IncidenciaDTO.AccionesResponse(id, incidencia.getEstado(), java.util.List.of(
+                            new IncidenciaDTO.AccionDisponible(EstadoIncidencia.EN_REVISION, "Pasar a revisión", false,
+                                    "El caso ya está cerrado."),
+                            new IncidenciaDTO.AccionDisponible(EstadoIncidencia.CERRADA, "Cerrar caso", false,
+                                    "El caso ya está cerrado."))));
+    }
+
+    private Mono<CierreDisponible> validarCierreDisponible(Incidencia incidencia) {
+        if (incidencia.getVehiculoId() != null && !incidencia.getVehiculoId().isBlank()
+                && (incidencia.getPedidoId() == null || incidencia.getPedidoId().isBlank())) {
+            return Mono.just(new CierreDisponible(false,
+                    "Este reporte corresponde a un vehículo; finaliza su mantenimiento desde la gestión del vehículo."));
+        }
+        if (incidencia.getEntregaParcialId() != null && !incidencia.getEntregaParcialId().isBlank()) {
+            return entregaParcialRepository.findById(incidencia.getEntregaParcialId())
+                    .map(entrega -> esEntregaTerminal(entrega.getEstado())
+                            ? new CierreDisponible(true, null)
+                            : new CierreDisponible(false, "La entrega asociada sigue " + entrega.getEstado() + "."))
+                    .switchIfEmpty(Mono.just(new CierreDisponible(false, "La entrega asociada ya no está disponible.")));
+        }
+        if (incidencia.getPedidoId() != null && !incidencia.getPedidoId().isBlank()) {
+            return pedidoRepository.findById(incidencia.getPedidoId())
+                    .map(pedido -> pedido.getEstado() == com.example.backend.model.EstadoPedido.ENTREGADO
+                            || pedido.getEstado() == com.example.backend.model.EstadoPedido.CANCELADO
+                            || pedido.getEstado() == com.example.backend.model.EstadoPedido.ENTREGA_FALLIDA
+                            ? new CierreDisponible(true, null)
+                            : new CierreDisponible(false, "El pedido asociado sigue " + pedido.getEstado() + "."))
+                    .switchIfEmpty(Mono.just(new CierreDisponible(false, "El pedido asociado no está disponible.")));
+        }
+        return Mono.just(new CierreDisponible(false, "No hay un pedido o entrega resuelta que permita cerrar esta incidencia."));
+    }
+
+    private boolean esEntregaTerminal(EstadoEntregaParcial estado) {
+        return estado == EstadoEntregaParcial.ENTREGADA || estado == EstadoEntregaParcial.RESUELTA
+                || estado == EstadoEntregaParcial.FALLIDA || estado == EstadoEntregaParcial.CANCELADA;
+    }
+
+    private record CierreDisponible(boolean disponible, String motivo) { }
 
     public Mono<IncidenciaDTO.Response> gestionarMantenimiento(String incidenciaId, IncidenciaDTO.GestionMantenimientoRequest request, String actorId) {
         return incidenciaRepository.findById(incidenciaId)
@@ -209,6 +294,8 @@ public class IncidenciaService {
                                             if (pendientes) return Mono.error(new OperacionInvalidaException("Resuelve los pedidos activos antes de autorizar el regreso."));
                                             vehiculo.setEstadoOperativo("DISPONIBLE"); vehiculo.setActualizadoEn(new Date());
                                             incidencia.setEstado(EstadoIncidencia.CERRADA); incidencia.setCerradoEn(new Date()); incidencia.setAutorizadoPor(actorId);
+                                            agregarHistorial(incidencia, actorId, "Mantenimiento finalizado: " + request.getSolucion(),
+                                                    "mantenimiento-finalizado-" + incidenciaId);
                                             return vehiculoRepository.save(vehiculo).then(incidenciaRepository.save(incidencia))
                                                     .flatMap(guardada -> auditService.registrar(actorId, "MANTENIMIENTO_FINALIZADO", "vehiculo", vehiculo.getId(),
                                                             "Incidencia " + incidenciaId + ", costo=" + request.getCostoReparacion())
@@ -217,10 +304,19 @@ public class IncidenciaService {
                                                             .thenReturn(guardada));
                                         }));
                     }
+                    agregarHistorial(incidencia, actorId, request.getDiagnostico(), "mantenimiento-diagnostico-" + incidenciaId);
                     return incidenciaRepository.save(incidencia).flatMap(guardada -> auditService.registrar(actorId,
                             "DIAGNOSTICO_MANTENIMIENTO", "vehiculo", incidencia.getVehiculoId(), "Incidencia " + incidenciaId)
                             .thenReturn(guardada));
                 })
                 .map(mapper::toDTO);
+    }
+
+    private void agregarHistorial(Incidencia incidencia, String actorId, String motivo, String operationId) {
+        java.util.List<HistorialIncidencia> historial = incidencia.getHistorialCambios() == null
+                ? new java.util.ArrayList<>() : new java.util.ArrayList<>(incidencia.getHistorialCambios());
+        if (historial.stream().anyMatch(item -> operationId.equals(item.getOperacionId()))) return;
+        historial.add(new HistorialIncidencia(incidencia.getEstado(), new Date(), actorId, motivo, operationId));
+        incidencia.setHistorialCambios(historial);
     }
 }

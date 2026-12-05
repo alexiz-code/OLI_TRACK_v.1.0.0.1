@@ -195,6 +195,7 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                 boolean iniciarAhora = !leida.ocupado();
                 entrega.setEstado(iniciarAhora ? EstadoEntregaParcial.EN_CAMINO : EstadoEntregaParcial.ASIGNADA);
                 entrega.setAsignadoEn(ahora);
+                entrega.setTiempoEstimadoMinutos(asignacion.etaMinutos());
                 if (iniciarAhora) entrega.setInicioOperativoEn(ahora);
                 entrega.setProductos(asignacion.cantidades().entrySet().stream()
                         .map(linea -> new LineaEntregaParcial(linea.getKey(), linea.getValue(), 0)).toList());
@@ -692,14 +693,22 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
 
     /** Cancela de forma atómica toda cantidad aún no entregada y conserva el historial de las partes cerradas. */
     public Mono<Void> cancelarPlanMultiple(Pedido pedidoCancelado) {
+        return cancelarPlanMultiple(pedidoCancelado, null, null);
+    }
+
+    public Mono<Void> cancelarPlanMultiple(Pedido pedidoCancelado, String entregaEsperada, String repartidorEsperado) {
         String pedidoId = pedidoCancelado.getId();
         DocumentReference pedidoRef = firestore.collection(Colecciones.PEDIDOS).document(pedidoId);
         return ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
             DocumentSnapshot pedidoDoc = transaction.get(pedidoRef).get();
             if (!pedidoDoc.exists()) throw new IllegalStateException("No existe el pedido que se desea cancelar.");
             if (EstadoPedido.CANCELADO.name().equals(pedidoDoc.getString("estado"))) return null;
+            if (EstadoPedido.ENTREGADO.name().equals(pedidoDoc.getString("estado"))) throw conflictoCancelacion();
             QuerySnapshot entregasDoc = transaction.get(firestore.collection(Colecciones.ENTREGAS_PARCIALES)
                     .whereEqualTo("pedidoId", pedidoId)).get();
+            if (entregaEsperada != null && entregasDoc.getDocuments().stream().noneMatch(d ->
+                    entregaEsperada.equals(d.getId()) && java.util.Objects.equals(repartidorEsperado, d.getString("repartidorId"))
+                            && EstadoEntregaParcial.EN_CAMINO.name().equals(d.getString("estado")))) throw conflictoCancelacion();
             List<CancelacionParcial> cancelaciones = new ArrayList<>();
             List<EntregaParcial> sinSaldoPendiente = new ArrayList<>();
             List<DocumentReference> sinSaldoPendienteRefs = new ArrayList<>();
@@ -801,10 +810,19 @@ public class InventarioVehiculoRepository extends FirestoreRepository<Inventario
                     transaction.update(item.vehicleRef(), "estadoOperativo", "DISPONIBLE", "actualizadoEn", ahora);
                 }
             }
-            transaction.update(pedidoRef, "estado", EstadoPedido.CANCELADO.name(),
-                    "historialEstados", pedidoCancelado.getHistorialEstados());
+            Pedido anterior = pedidoDoc.toObject(Pedido.class);
+            List<com.example.backend.model.HistorialEstado> historia = anterior == null || anterior.getHistorialEstados() == null
+                    ? new ArrayList<>() : new ArrayList<>(anterior.getHistorialEstados());
+            if (pedidoCancelado.getHistorialEstados() != null && !pedidoCancelado.getHistorialEstados().isEmpty())
+                historia.add(pedidoCancelado.getHistorialEstados().getLast());
+            transaction.update(pedidoRef, "estado", EstadoPedido.CANCELADO.name(), "historialEstados", historia);
             return null;
         })).then();
+    }
+
+    private com.example.backend.exception.ApiException conflictoCancelacion() {
+        return new com.example.backend.exception.ApiException(org.springframework.http.HttpStatus.CONFLICT,
+                "El pedido o el intento activo cambió antes de confirmar la cancelación.");
     }
 
     /** Closes a failed attempt once and releases its reservation without returning physical units to plant. */
