@@ -1810,6 +1810,11 @@ async reloadClienteProfile(): Promise<void> {
     return datos ? this.put(path, datos) : this.get(path);
   }
 
+  vehiculosTurno(fecha: string, repartidorId: string): Promise<string[]> {
+    const query = new URLSearchParams({ fecha, repartidorId });
+    return this.get(`/operaciones/turno/vehiculos?${query}`);
+  }
+
   alertasOperativas(): Promise<AlertaOperativa[]> {
     return this.get('/operaciones/alertas');
   }

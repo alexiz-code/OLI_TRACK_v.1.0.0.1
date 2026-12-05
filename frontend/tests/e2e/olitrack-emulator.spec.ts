@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,9 +31,9 @@ test.beforeEach(async () => {
 
 async function login(page: Page, email: string) {
   await page.goto('/login');
-  await page.getByLabel('Correo electrónico').fill(email);
-  await page.getByLabel('Contraseña').fill(seed.testPassword);
-  await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  await page.locator('#email').fill(email);
+  await page.locator('#password').fill(seed.testPassword);
+  await page.locator('form button[type=submit]').click();
   await expect(page).not.toHaveURL(/\/login$/);
 }
 
@@ -73,12 +74,29 @@ async function firestoreCollection(request: APIRequestContext, name: string) {
   return (await response.json()).documents ?? [];
 }
 
+async function firestoreWrite(request: APIRequestContext, collection: string, id: string, fields: Record<string, unknown>) {
+  const response = await request.patch(
+    `http://127.0.0.1:8080/v1/projects/demo-olitrack-integration/databases/(default)/documents/${collection}/${encodeURIComponent(id)}`,
+    { headers: { authorization: 'Bearer owner' }, data: { fields } },
+  );
+  if (!response.ok()) throw new Error(`Firestore write ${collection}/${id}: ${response.status()} ${await response.text()}`);
+  return response.json();
+}
+
+function closureTurnId(fecha: string, repartidorId: string, vehiculoId: string): string {
+  const bytes = createHash('md5').update(`${fecha}|${repartidorId}|${vehiculoId}`, 'utf8').digest();
+  bytes[6] = (bytes[6] & 0x0f) | 0x30;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 async function createFiftyBagOrder(page: Page) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/login');
-  await page.getByLabel('Correo electrónico').fill(seed.users.clients[0].email);
-  await page.getByLabel('Contraseña').fill(seed.testPassword);
-  await page.getByRole('button', { name: 'Iniciar sesión' }).click();
+  await page.locator('#email').fill(seed.users.clients[0].email);
+  await page.locator('#password').fill(seed.testPassword);
+  await page.locator('form button[type=submit]').click();
   await expect(page.getByText('Cliente registrado')).toBeVisible();
 
   const productCard = page.locator('article').filter({ hasText: 'Bolsa E2E 5 kg' }).first();
@@ -769,15 +787,15 @@ test('una entrega ocupada queda en cola y sale automáticamente al liberar esa m
 test('formularios de contraseña y vistas públicas responden en móvil y escritorio', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/registro');
-  await expect(page.getByLabel('Contraseña')).toBeVisible();
+  await expect(page.locator('#password')).toBeVisible();
   await expect(page.getByRole('button', { name: /generar contraseña|sugerir contraseña/i })).toHaveCount(0);
   await expectNoHorizontalPageOverflow(page);
   await page.setViewportSize({ width: 1365, height: 900 });
   await expectNoHorizontalPageOverflow(page);
 
   await page.goto('/login');
-  await expect(page.getByLabel('Correo electrónico')).toBeVisible();
-  await expect(page.getByLabel('Contraseña')).toBeVisible();
+  await expect(page.locator('#email')).toBeVisible();
+  await expect(page.locator('#password')).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await expectNoHorizontalPageOverflow(page);
 });
@@ -896,6 +914,16 @@ test('supervisor manages catalog, kardex, automatic orders, GPS and incidence re
   expect(mapCreatedOrder?.estadoAsignacion).toBeTruthy();
   expect(mapCreatedOrder?.repartidorId || mapCreatedOrder?.entregasParciales?.length).toBeTruthy();
 
+  await page.getByRole('button', { name: 'Kardex', exact: true }).click();
+  const primaryVehicle = (await apiGet(request, '/vehiculos', supervisorToken)).find((item: any) => item.id === vehicleId);
+  const plantTransferRow = page.locator('tr').filter({ hasText: 'Carga de planta a veh' }).filter({ hasText: primaryVehicle.placa }).first();
+  await expect(plantTransferRow).toBeVisible();
+  await expect(plantTransferRow).toContainText(primaryVehicle.tipo);
+  expect(order.numeroComercial).toBeTruthy();
+  await expect(page.locator('tr').filter({ hasText: order.numeroComercial }).first()).toBeVisible();
+  await expect(page.getByText('Supervisor E2E stock entry', { exact: true }).first()).toBeVisible();
+
+
   const description = 'Supervisor E2E incident report verification';
   const incidence = await request.post(`${apiOrigin}/incidencias`, {
     headers: { authorization: `Bearer ${supervisorToken}` },
@@ -988,6 +1016,73 @@ test('turno concilia una parte en efectivo, una devolución y una diferencia sin
   expect((await firestoreCollection(request, 'cierresTurno'))).toHaveLength(1);
 });
 
+test('turno descubre vehículos por fecha y muestra un cierre pasado sin inventar declaración', async ({ page, request }) => {
+  const supervisor = await signIn(request, seed.users.supervisor.email);
+  const driver = seed.users.drivers[0];
+  const fecha = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Lima' }).format(new Date());
+  const ayerDate = new Date(`${fecha}T12:00:00-05:00`);
+  ayerDate.setDate(ayerDate.getDate() - 1);
+  const ayer = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Lima' }).format(ayerDate);
+
+  const uno = await apiGet(request, `/operaciones/turno/vehiculos?fecha=${fecha}&repartidorId=${driver.repartidorId}`, supervisor);
+  expect(uno).toEqual([driver.vehiculoId]);
+  const vehiculoHistorico = 'vehiculo-multiple-e2e';
+  await firestoreWrite(request, 'kardex', 'movimiento-multiple-e2e', {
+    productoId: { stringValue: seed.product.id }, tipoMovimiento: { stringValue: 'ENTRADA' }, cantidad: { integerValue: '1' },
+    creadoEn: { timestampValue: `${fecha}T18:00:00.000Z` }, repartidorId: { stringValue: driver.repartidorId },
+    vehiculoId: { stringValue: vehiculoHistorico }, ubicacionId: { stringValue: vehiculoHistorico }, ubicacionTipo: { stringValue: 'MOTO' },
+  });
+  const multiples = await apiGet(request, `/operaciones/turno/vehiculos?fecha=${fecha}&repartidorId=${driver.repartidorId}`, supervisor);
+  expect(multiples).toEqual([driver.vehiculoId, vehiculoHistorico].sort());
+
+  const pastVehicle = seed.users.drivers[1].vehiculoId;
+  await firestoreWrite(request, 'cierresTurno', closureTurnId(ayer, driver.repartidorId, pastVehicle), {
+    fecha: { stringValue: ayer }, repartidorId: { stringValue: driver.repartidorId }, vehiculoId: { stringValue: pastVehicle },
+    stock: { arrayValue: { values: [{ mapValue: { fields: {
+      productoId: { stringValue: seed.product.id }, inicial: { integerValue: '0' }, cargado: { integerValue: '0' },
+      entregado: { integerValue: '0' }, devuelto: { integerValue: '0' }, otrosCambios: { integerValue: '0' },
+      esperado: { integerValue: '40' }, declarado: { nullValue: null },
+    } } }] } },
+    efectivoEsperado: { stringValue: '15.00' }, efectivoDeclarado: { stringValue: '10.00' },
+    cobrosPorVerificar: { integerValue: '0' }, observacion: { stringValue: 'Cierre histórico ficticio' },
+    revisadoPor: { stringValue: seed.users.supervisor.id }, revisadoEn: { timestampValue: `${ayer}T20:00:00.000Z` },
+  });
+  expect(await apiGet(request, `/operaciones/turno/vehiculos?fecha=${ayer}&repartidorId=${driver.repartidorId}`, supervisor)).toEqual([pastVehicle]);
+  const pasado = await apiGet(request, `/operaciones/turno?fecha=${ayer}&repartidorId=${driver.repartidorId}&vehiculoId=${pastVehicle}`, supervisor);
+  expect(pasado.stock[0].esperado).toBe(40);
+  expect(pasado.stock[0]).not.toHaveProperty('declarado');
+  expect(pasado.stock[0]).not.toHaveProperty('diferencia');
+  expect(pasado.efectivoEsperado).toBe(15);
+  expect(pasado.efectivoDeclarado).toBe(10);
+
+  await login(page, seed.users.supervisor.email);
+  await page.goto('/supervisor');
+  await page.getByRole('button', { name: 'Seguimiento', exact: true }).click();
+  await expect(page.getByText('Conciliación de turno')).toBeVisible();
+  await page.locator('input[name="fecha"]').fill(fecha);
+  await page.locator('select[name="repartidor"]').selectOption(driver.repartidorId);
+  await expect.poll(() => page.locator('select[name="vehiculo"] option').count()).toBe(3);
+  await expect(page.locator('select[name="vehiculo"]')).toHaveValue('');
+  await page.locator('select[name="vehiculo"]').selectOption(driver.vehiculoId);
+  await expect(page.locator('input[name="efectivo"]')).toBeVisible();
+  const conteos = page.getByRole('spinbutton', { name: /Stock declarado/ });
+  expect(await conteos.count()).toBeGreaterThan(0);
+  for (let i = 0; i < await conteos.count(); i += 1) await conteos.nth(i).fill('0');
+  const filaProducto = page.locator('tr').filter({ hasText: seed.product.name }).first();
+  await expect(filaProducto.locator('td').nth(8)).toHaveText('-20');
+  await page.locator('input[name="efectivo"]').fill('0');
+  await page.locator('textarea[name="observacion"]').fill('Conteo cero de prueba local');
+  await page.getByRole('button', { name: 'Registrar cierre' }).click();
+  await expect(page.getByText('0.00 declarados')).toBeVisible();
+
+  await page.locator('input[name="fecha"]').fill(ayer);
+  await expect.poll(() => page.locator('select[name="vehiculo"] option').count()).toBe(2);
+  await expect(page.locator('select[name="vehiculo"]')).toHaveValue(pastVehicle);
+  await page.locator('select[name="vehiculo"]').selectOption(pastVehicle);
+  await expect(page.getByText('Sin declaración', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Faltante S\/ 5,00|Faltante S\/ 5\.00/)).toBeVisible();
+});
+
 test('alertas operativas detectan falla de motor, espera de ruta y vencimiento sin duplicarse', async ({ request }) => {
   test.skip(process.env.OLITRACK_VALHALLA_SIMULADO !== '1' || process.env.OLITRACK_ALERTAS_E2E !== '1',
     'Requiere Valhalla simulado y umbrales de prueba habilitados.');
@@ -1036,7 +1131,130 @@ test('alertas operativas detectan falla de motor, espera de ruta y vencimiento s
     .some((a: any) => a.tipo === 'VALHALLA_NO_DISPONIBLE'), { timeout: 20_000 }).toBe(false);
 });
 
-test('borrador offline envía una entrega y muestra conflicto si el intento cambió', async ({ page, browser, request }) => {
+test('a freshly assigned HATCHBACK appears in an open driver session and access follows reassignment', async ({ browser, request }) => {
+  test.setTimeout(150_000);
+  const adminToken = await signIn(request, seed.users.admin.email);
+  const firstDriver = seed.users.drivers[0];
+  const secondDriver = seed.users.drivers[1];
+  const firstPage = await browser.newPage();
+  await login(firstPage, firstDriver.email);
+  await expect(firstPage.getByRole('heading', { name: /Mi veh.*Moto E2E 1/ })).toBeVisible();
+  const secondPage = await browser.newPage();
+  await login(secondPage, secondDriver.email);
+  await expect(secondPage.getByRole('heading', { name: /Mi veh.*Moto E2E 2/ })).toBeVisible();
+
+  const adminPage = await browser.newPage();
+  await login(adminPage, seed.users.admin.email);
+  await adminPage.getByRole('button', { name: /Veh/ }).click();
+  const originalFirst = adminPage.locator('app-vehicles-management article').filter({ hasText: 'Moto E2E 1' }).last();
+  const firstDialog = adminPage.waitForEvent('dialog').then(dialog => dialog.accept('Reasignación de prueba E2E'));
+  await originalFirst.getByRole('button', { name: 'Desasignar', exact: true }).click();
+  await firstDialog;
+  const firstToken = await signIn(request, firstDriver.email);
+  await expect.poll(async () => (await apiGet(request, '/repartidores/me', firstToken)).vehiculoId).toBeFalsy();
+  expect((await request.get(`${apiOrigin}/vehiculos/${firstDriver.vehiculoId}/stock`, {
+    headers: { authorization: `Bearer ${firstToken}` },
+  })).status()).toBe(403);
+
+  await adminPage.getByRole('button', { name: /Agregar veh/ }).click();
+  const plate = `E2E-${Date.now().toString().slice(-6)}`;
+  await adminPage.getByLabel('Placa *').fill(plate);
+  await adminPage.getByLabel('Tipo').selectOption('HATCHBACK');
+  await adminPage.getByLabel('Estado').selectOption('DISPONIBLE');
+  await adminPage.getByRole('button', { name: 'Guardar', exact: true }).click();
+  const newVehicle = adminPage.locator('app-vehicles-management article').filter({ hasText: plate }).last();
+  await expect(newVehicle).toBeVisible();
+  await newVehicle.getByRole('button', { name: 'Asignar conductor', exact: true }).click();
+  await expect(adminPage.getByText('Selecciona un repartidor activo sin vehículo asignado.')).toBeVisible();
+  await expect(adminPage.getByPlaceholder('Buscar por nombre, correo o teléfono')).toBeVisible();
+  await expect(adminPage.getByPlaceholder('Motivo del cambio')).toBeVisible();
+  const driverSearch = adminPage.getByPlaceholder('Buscar por nombre, correo o teléfono');
+  await driverSearch.fill('no-existe-e2e');
+  await expect(adminPage.getByText('No hay repartidores que coincidan con la búsqueda.', { exact: true })).toBeVisible();
+  await driverSearch.fill('');
+  await adminPage.getByRole('button').filter({ hasText: firstDriver.email }).click();
+  await adminPage.getByRole('button', { name: 'Confirmar', exact: true }).click();
+
+  let assigned: any;
+  await expect.poll(async () => {
+    const vehicles = await apiGet(request, '/vehiculos', adminToken);
+    assigned = vehicles.find((vehicle: any) => vehicle.placa === plate);
+    return assigned?.repartidorId;
+  }).toBe(firstDriver.repartidorId);
+  expect(assigned).toMatchObject({ tipo: 'HATCHBACK', estadoOperativo: 'DISPONIBLE' });
+  await originalFirst.getByRole('button', { name: 'Asignar conductor', exact: true }).click();
+  await expect(adminPage.getByText('No hay repartidores disponibles para asignar.', { exact: true })).toBeVisible();
+  await adminPage.getByRole('button', { name: 'Cancelar', exact: true }).click();
+  await expect.poll(async () => (await apiGet(request, '/repartidores/me', firstToken)).vehiculoId).toBe(assigned.id);
+  expect(assigned.id).not.toBe(firstDriver.userId);
+  const assignedProfile = await apiGet(request, '/repartidores/me', firstToken);
+  expect(assignedProfile.vehiculoId).toBe(assigned.id);
+  const stockLoad = await request.post(`${apiOrigin}/vehiculos/${assigned.id}/stock/carga`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+    data: { operacionId: `e2e-hatchback-${Date.now()}`, productos: [{ productoId: seed.product.id, cantidad: 8 }], motivo: 'Prueba ficticia de vista asignada' },
+  });
+  expect(stockLoad.ok(), await stockLoad.text()).toBeTruthy();
+  await firstPage.getByRole('button', { name: 'Actualizar', exact: true }).click();
+  await expect(firstPage.getByRole('heading', { name: new RegExp('Mi veh.*' + plate) })).toBeVisible();
+  await expect(firstPage.getByText(new RegExp('Tipo: HATCHBACK.*Placa: ' + plate))).toBeVisible();
+  await expect(firstPage.getByText(/Estado operativo: DISPONIBLE/)).toBeVisible();
+  await expect(firstPage.getByText(/Disponible: 8/)).toBeVisible();
+  const driverStock = await request.get(`${apiOrigin}/vehiculos/${assigned.id}/stock`, {
+    headers: { authorization: `Bearer ${firstToken}` },
+  });
+  expect(driverStock.ok(), await driverStock.text()).toBeTruthy();
+  expect((await driverStock.json()).find((item: any) => item.productoId === seed.product.id)?.disponible).toBe(8);
+  await adminPage.getByRole('button', { name: /Kardex/ }).click();
+  const hatchbackTransferRow = adminPage.locator('tr').filter({ hasText: 'Prueba ficticia de vista asignada' }).filter({ hasText: plate }).first();
+  await expect(hatchbackTransferRow).toBeVisible();
+  await expect(hatchbackTransferRow).toContainText('HATCHBACK');
+  await adminPage.getByRole('button', { name: /Veh/ }).click();
+  const saleButton = firstPage.getByRole('button', { name: '+ Nueva venta libre', exact: true });
+  await expect(saleButton).toBeEnabled();
+  await saleButton.click();
+  const saleDialog = firstPage.getByRole('dialog').filter({ hasText: 'Nueva venta' });
+  await saleDialog.locator('input[type="number"]').fill('1');
+  await saleDialog.getByRole('button', { name: 'Confirmar venta', exact: true }).click();
+  await expect.poll(async () => (await apiGet(request, '/ventas-libres/mis-ventas', firstToken)).length).toBe(1);
+  const sale = (await apiGet(request, '/ventas-libres/mis-ventas', firstToken))[0];
+  expect(sale).toMatchObject({ vehiculoId: assigned.id, productoId: seed.product.id, cantidad: 1, total: 10 });
+  await expect(firstPage.getByText(/Disponible: 7/)).toBeVisible();
+  await firstPage.reload();
+  await expect(firstPage.getByRole('heading', { name: new RegExp('Mi veh.*' + plate) })).toBeVisible();
+
+  const originalSecond = adminPage.locator('app-vehicles-management article').filter({ hasText: 'Moto E2E 2' }).last();
+  const secondDialog = adminPage.waitForEvent('dialog').then(dialog => dialog.accept('Preparar cambio de conductor E2E'));
+  await originalSecond.getByRole('button', { name: 'Desasignar', exact: true }).click();
+  await secondDialog;
+  const secondToken = await signIn(request, secondDriver.email);
+  await expect.poll(async () => (await apiGet(request, '/repartidores/me', secondToken)).vehiculoId).toBeFalsy();
+  const newVehicleAfterRefresh = adminPage.locator('app-vehicles-management article').filter({ hasText: plate }).last();
+  await newVehicleAfterRefresh.getByRole('button', { name: 'Cambiar conductor', exact: true }).click();
+  await adminPage.getByRole('button').filter({ hasText: secondDriver.email }).click();
+  await adminPage.getByRole('button', { name: 'Confirmar', exact: true }).click();
+  await secondPage.getByRole('button', { name: 'Actualizar', exact: true }).click();
+  await expect(secondPage.getByRole('heading', { name: new RegExp('Mi veh.*' + plate) })).toBeVisible();
+  expect((await request.get(`${apiOrigin}/vehiculos/${assigned.id}/stock`, {
+    headers: { authorization: `Bearer ${firstToken}` },
+  })).status()).toBe(403);
+  expect((await request.get(`${apiOrigin}/vehiculos/${assigned.id}/stock`, {
+    headers: { authorization: `Bearer ${secondToken}` },
+  })).status()).toBe(200);
+
+  const finalVehicleCard = adminPage.locator('app-vehicles-management article').filter({ hasText: plate }).last();
+  const finalDialog = adminPage.waitForEvent('dialog').then(dialog => dialog.accept('Desasignación final E2E'));
+  await finalVehicleCard.getByRole('button', { name: 'Desasignar', exact: true }).click();
+  await finalDialog;
+  await expect.poll(async () => (await apiGet(request, '/repartidores/me', secondToken)).vehiculoId).toBeFalsy();
+  await secondPage.getByRole('button', { name: 'Actualizar', exact: true }).click();
+  await expect(secondPage.getByText(/No tienes un veh.*asignado/)).toBeVisible();
+  expect((await request.get(`${apiOrigin}/vehiculos/${assigned.id}/stock`, {
+    headers: { authorization: `Bearer ${secondToken}` },
+  })).status()).toBe(403);
+  await Promise.all([firstPage.close(), secondPage.close(), adminPage.close()]);
+});
+
+test('offline confirmation fails clearly; legacy confirmation and incident drafts remain manageable', async ({ page, browser, request }) => {
   test.setTimeout(90_000);
   await createFiftyBagOrder(page);
   const { order, adminToken } = await loadAdminOrder(request);
@@ -1051,6 +1269,14 @@ test('borrador offline envía una entrega y muestra conflicto si el intento camb
     await context.setOffline(true);
     if (indice === 0) {
       await confirmar.click();
+      const confirmationError = p.locator('[role="alert"]').filter({ hasText: 'No se confirmó la entrega' });
+      await expect(confirmationError).toContainText('No se confirmó la entrega');
+      await expect(confirmationError).toContainText('no se registró el cobro');
+      await expect(p.getByText('Confirmación de entrega', { exact: true })).toHaveCount(0);
+      const current = await apiGet(request, '/pedidos/' + order.id, adminToken);
+      expect(current.entregasParciales.find((item: any) => item.id === parte.id)?.estado).toBe('EN_CAMINO');
+      const ledger = await apiGet(request, '/inventario/producto/' + seed.product.id + '/kardex', adminToken);
+      expect(ledger.filter((move: any) => move.entregaId === parte.id && move.tipoMovimiento === 'SALIDA')).toHaveLength(0);
     } else {
       await p.getByRole('button', { name: 'Reportar incidencia', exact: true }).click();
       await p.getByLabel('Tipo de incidencia').selectOption({ label: 'Cliente ausente' });
@@ -1061,9 +1287,21 @@ test('borrador offline envía una entrega y muestra conflicto si el intento camb
         { headers: { authorization: `Bearer ${token}` } });
       expect(cierre.ok(), await cierre.text()).toBeTruthy();
     }
-    await expect(p.getByText('Pendiente de sincronizar', { exact: true })).toBeVisible();
+    if (indice === 1) await expect(p.getByText('Pendiente de sincronizar', { exact: true })).toBeVisible();
     await context.setOffline(false);
-    await expect(p.getByText(indice === 0 ? 'Enviado' : 'Requiere revisión', { exact: true })).toBeVisible({ timeout: 15_000 });
+    if (indice === 0) {
+      // Historical confirmation drafts remain manageable after the button is removed.
+      await p.evaluate(({ key, draft }) => localStorage.setItem(key, JSON.stringify([draft])), {
+        key: 'olitrack-borradores-v1:' + driver.userId,
+        draft: { id: 'confirmar:' + order.id + ':' + parte.id, pedidoId: order.id, numero: order.numero,
+          entregaId: parte.id, asignadoEn: parte.asignadoEn, repartidorId: parte.repartidorId,
+          accion: { tipo: 'CONFIRMAR' }, estado: 'PENDIENTE' },
+      });
+      await p.reload();
+      await expect(p.getByText('Enviado', { exact: true })).toBeVisible({ timeout: 15_000 });
+    } else {
+      await expect(p.getByText('Requiere revisión', { exact: true })).toBeVisible({ timeout: 15_000 });
+    }
     await context.close();
   }
   const final = await apiGet(request, `/pedidos/${order.id}`, adminToken);

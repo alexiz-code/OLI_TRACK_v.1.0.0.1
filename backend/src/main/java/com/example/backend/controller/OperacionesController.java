@@ -35,6 +35,11 @@ public class OperacionesController {
         return operaciones.leerTurno(fecha, repartidorId, vehiculoId);
     }
 
+    @GetMapping("/turno/vehiculos")
+    public Mono<List<String>> vehiculosTurno(@RequestParam LocalDate fecha, @RequestParam String repartidorId) {
+        return operaciones.vehiculosTurno(fecha, repartidorId);
+    }
+
     @PutMapping("/turno")
     public Mono<OperacionesService.Turno> cerrar(@RequestParam LocalDate fecha,
             @RequestParam String repartidorId, @RequestParam String vehiculoId,

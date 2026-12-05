@@ -20,6 +20,7 @@ import java.time.*;
 import java.util.*;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Service
 @RequiredArgsConstructor
@@ -154,6 +155,23 @@ public class OperacionesService {
                         BigDecimal efectivoEsperado, int cobrosPorVerificar, BigDecimal efectivoDeclarado,
                         BigDecimal diferencia, String observacion, String revisadoPor, Date revisadoEn) {}
     public record Declaracion(BigDecimal efectivo, Map<String, Integer> stock, String observacion) {}
+
+    public Mono<List<String>> vehiculosTurno(LocalDate fecha, String repartidorId) {
+        var intervalo = (Predicate<Date>) date -> date != null && fecha.equals(date.toInstant().atZone(LIMA).toLocalDate());
+        Mono<List<String>> movimientos = kardex.findByField("repartidorId", repartidorId)
+                .filter(m -> intervalo.test(m.getCreadoEn()) && m.getVehiculoId() != null && !m.getVehiculoId().isBlank())
+                .map(Kardex::getVehiculoId).distinct().collectList();
+        Mono<List<String>> cierres = ReactiveFirebase.defer(() -> firestore.collection("cierresTurno")
+                        .whereEqualTo("fecha", fecha.toString()).whereEqualTo("repartidorId", repartidorId).get())
+                .flatMapMany(snapshot -> Flux.fromIterable(snapshot.getDocuments()))
+                .map(doc -> doc.getString("vehiculoId")).filter(Objects::nonNull).distinct().collectList();
+        Mono<List<String>> asignacionActual = fecha.equals(LocalDate.now(LIMA))
+                ? repartidores.findById(repartidorId).map(r -> r.getVehiculoId() == null ? List.<String>of() : List.of(r.getVehiculoId()))
+                    .defaultIfEmpty(List.of())
+                : Mono.just(List.of());
+        return Mono.zip(movimientos, cierres, asignacionActual).map(datos -> Stream.of(datos.getT1(), datos.getT2(), datos.getT3())
+                .flatMap(Collection::stream).distinct().sorted().toList());
+    }
 
     public Mono<Turno> turno(LocalDate fecha, String repartidorId, String vehiculoId, Declaracion declaracion) {
         var intervalo = (Predicate<Date>) date -> date != null && fecha.equals(date.toInstant().atZone(LIMA).toLocalDate());
@@ -328,11 +346,15 @@ public class OperacionesService {
         var fecha = inicio.toInstant().atZone(LIMA);
         if (fecha.toLocalDate().isBefore(desde) || fecha.toLocalDate().isAfter(hasta)) return;
         // Las zonas actuales no tienen polígonos: solo usar un distrito explícito del domicilio.
-        Set<String> partes = Arrays.stream(Objects.toString(p.getDireccionEntrega(), "").split("[,;]"))
+        String zona = zonaVerificada(p, zonas);
+        out.add(new Muestra(zona, fecha.getHour() / 4 * 4, eta.doubleValue(), (fin.getTime() - inicio.getTime()) / 60000.0));
+    }
+
+    static String zonaVerificada(Pedido pedido, List<Zona> zonas) {
+        Set<String> partes = Arrays.stream(Objects.toString(pedido.getDireccionEntrega(), "").split("[,;]"))
                 .map(String::trim).map(s -> s.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
         var coincidencias = zonas.stream().filter(z -> z.getDistrito() != null
                 && partes.contains(z.getDistrito().trim().toLowerCase(Locale.ROOT))).toList();
-        String zona = coincidencias.size() == 1 ? coincidencias.getFirst().getNombre() : "Sin zona verificable";
-        out.add(new Muestra(zona, fecha.getHour() / 4 * 4, eta.doubleValue(), (fin.getTime() - inicio.getTime()) / 60000.0));
+        return coincidencias.size() == 1 ? coincidencias.getFirst().getNombre() : "Zona no identificada";
     }
 }

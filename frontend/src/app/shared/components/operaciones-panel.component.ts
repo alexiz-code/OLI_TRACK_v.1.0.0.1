@@ -47,15 +47,16 @@ import { PedidoHistorialComponent } from './pedido-historial.component';
       } @else if (modo() === 'turno') {
         <h2 class="font-bold">Conciliación de turno</h2>
         <form (ngSubmit)="actualizar()" class="flex flex-wrap items-end gap-3 text-sm">
-          <label>Fecha de turno <input name="fecha" type="date" [(ngModel)]="fecha" (ngModelChange)="resultadoTurno.set(null)" required class="rounded border p-2"></label>
+          <label>Fecha de turno <input name="fecha" type="date" [(ngModel)]="fecha" (ngModelChange)="filtrosTurnoCambiaron()" required class="rounded border p-2"></label>
           <label>Repartidor <select name="repartidor" [(ngModel)]="repartidor" (ngModelChange)="cambiarRepartidor($event)" required class="rounded border p-2">
             <option value="">Seleccionar</option>
             @for (r of service.repartidores(); track r.id) {<option [value]="r.id">{{ service.nombreRepartidorVisible(r.id) }}</option>}
           </select></label>
-          <label>Vehículo <select name="vehiculo" [(ngModel)]="vehiculo" (ngModelChange)="resultadoTurno.set(null)" required class="rounded border p-2">
+          <label>Vehículo <select name="vehiculo" [(ngModel)]="vehiculo" (ngModelChange)="consultarTurno()" required class="rounded border p-2">
             <option value="">Seleccionar</option>
-            @for (v of service.vehiculos(); track v.id) {<option [value]="v.id">{{ service.nombreVehiculoVisible(v.id) }}</option>}
+            @for (vehiculoId of vehiculosTurno(); track vehiculoId) {<option [value]="vehiculoId">{{ nombreVehiculoTurno(vehiculoId) }}</option>}
           </select></label>
+          @if (cargandoVehiculosTurno()) { <span role="status" class="text-xs text-slate-500">Buscando vehículos usados en ese turno…</span> }
           <button [disabled]="ocupado() || !fecha || !repartidor || !vehiculo" class="rounded-lg border px-3 py-2 font-bold">Consultar turno</button>
         </form>
         @if (resultadoTurno(); as turno) {
@@ -70,16 +71,17 @@ import { PedidoHistorialComponent } from './pedido-historial.component';
                   <td class="p-2">{{ service.nombreProductoVisible(l.productoId) }}</td><td>{{ l.inicial }}</td>
                   <td>{{ l.cargado }}</td><td>{{ l.entregado }}</td><td>{{ l.devuelto }}</td><td>{{ l.otrosCambios }}</td>
                   <td>{{ l.esperado }}</td>
-                  <td>@if (turno.revisadoEn) { {{ l.declarado ?? '—' }} } @else {
+                  <td>@if (turno.revisadoEn) { {{ l.declarado ?? 'Sin declaración' }} } @else {
                     <input type="number" [attr.aria-label]="'Stock declarado ' + service.nombreProductoVisible(l.productoId)"
-                      [name]="'stock-' + l.productoId" min="0" step="1" [(ngModel)]="stockDeclarado[l.productoId]" class="w-20 rounded border p-2">
+                      [name]="'stock-' + l.productoId" min="0" step="1" [ngModel]="stockDeclarado[l.productoId] ?? null"
+                      (ngModelChange)="cambiarStockDeclarado(l.productoId, $event)" class="w-20 rounded border p-2">
                   }</td>
                   <td>{{ diferenciaStock(l.productoId, l.esperado, l.diferencia) ?? '—' }}</td>
                 </tr>
               } @empty { <tr><td colspan="9" class="p-2">Sin movimientos de stock verificables.</td></tr> }</tbody>
             </table></div>
             @if (turno.revisadoEn) {
-              <p class="text-sm"><b>S/ {{ turno.efectivoDeclarado | number:'1.2-2' }} declarados</b> · Diferencia S/ {{ turno.diferencia | number:'1.2-2' }}</p>
+              <p class="text-sm"><b>S/ {{ turno.efectivoDeclarado | number:'1.2-2' }} declarados</b> · {{ diferenciaEfectivo(turno.diferencia ?? 0) }}</p>
               <p class="text-sm">Cierre registrado {{ turno.revisadoEn | date:'short':'-0500' }} · {{ turno.observacion }}</p>
             } @else {
               <div class="flex flex-wrap items-start gap-3 text-sm">
@@ -103,7 +105,7 @@ import { PedidoHistorialComponent } from './pedido-historial.component';
           </article>
         } @empty { @if (!ocupado()) {<p class="text-sm">No hay alertas operativas activas registradas.</p>} }
       } @else {
-        <h2 class="font-bold">Calidad de estimación de entrega</h2>
+        <h2 class="font-bold">Calidad de estimación de entrega · Ayacucho</h2>
         <p class="text-sm">Estimación base. La diferencia incluye espera y atención; no mide tráfico.</p>
         <form (ngSubmit)="actualizar()" class="flex flex-wrap items-end gap-3 text-sm">
           <label>Desde <input name="desde" type="date" [(ngModel)]="desde" required class="rounded border p-2"></label>
@@ -112,10 +114,10 @@ import { PedidoHistorialComponent } from './pedido-historial.component';
         </form>
         @if (calidad(); as datos) {
           <div class="overflow-x-auto"><table class="w-full min-w-[560px] text-left text-xs">
-            <thead><tr class="bg-slate-50"><th class="p-2">Zona</th><th>Franja Lima</th><th>Entregas con datos</th><th>Estimado (min)</th><th>Real (min)</th><th>Diferencia (min)</th></tr></thead>
+            <thead><tr class="bg-slate-50"><th class="p-2">Zona de entrega</th><th>Hora local de Ayacucho</th><th>Entregas con datos</th><th>Estimación base (min)</th><th>Real: asignación a confirmación (min)</th><th>Diferencia: real frente a estimado</th></tr></thead>
             <tbody>@for (fila of datos; track fila.zona + fila.franja) {
               <tr class="border-b"><td class="p-2">{{ fila.zona }}</td><td>{{ fila.franja }}</td><td>{{ fila.entregas }}</td>
-              <td>{{ fila.estimado | number:'1.1-1' }}</td><td>{{ fila.real | number:'1.1-1' }}</td><td>{{ fila.diferencia | number:'1.1-1' }}</td></tr>
+              <td>{{ fila.estimado | number:'1.1-1' }}</td><td>{{ fila.real | number:'1.1-1' }}</td><td>{{ diferenciaLegible(fila.diferencia) }}</td></tr>
             } @empty { <tr><td colspan="6" class="p-2">No hay entregas con ambas marcas para el período.</td></tr> }</tbody>
           </table></div>
         }
@@ -132,6 +134,8 @@ export class OperacionesPanelComponent {
   readonly resultadoTurno = signal<Turno | null>(null);
   readonly calidad = signal<ComparacionEta[] | null>(null);
   readonly alertas = signal<AlertaOperativa[]>([]);
+  readonly vehiculosTurno = signal<string[]>([]);
+  readonly cargandoVehiculosTurno = signal(false);
   readonly ocupado = signal(false);
   readonly error = signal('');
   fecha = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Lima' }).format(new Date());
@@ -141,6 +145,8 @@ export class OperacionesPanelComponent {
   efectivo: number | null = null;
   observacion = '';
   stockDeclarado: Record<string, number | null> = {};
+  private secuenciaVehiculosTurno = 0;
+  private secuenciaConsultaTurno = 0;
 
   ngOnInit(): void {
     if (this.modo() === 'turno' || this.modo() === 'cola') {
@@ -150,9 +156,75 @@ export class OperacionesPanelComponent {
     if (this.modo() !== 'turno') void this.actualizar();
   }
 
-  cambiarRepartidor(id: string): void {
-    this.vehiculo = this.service.repartidores().find(r => r.id === id)?.vehiculoId ?? '';
+  cambiarRepartidor(_id: string): void {
+    void this.filtrosTurnoCambiaron();
+  }
+
+  nombreVehiculoTurno(id: string): string {
+    const conocido = this.service.vehiculos().some(v => v.id === id);
+    return conocido ? this.service.nombreVehiculoVisible(id) : `Vehículo sin identificar · ${id}`;
+  }
+
+  async filtrosTurnoCambiaron(): Promise<void> {
+    const secuencia = ++this.secuenciaVehiculosTurno;
+    ++this.secuenciaConsultaTurno;
     this.resultadoTurno.set(null);
+    this.vehiculo = '';
+    this.vehiculosTurno.set([]);
+    this.efectivo = null;
+    this.observacion = '';
+    this.stockDeclarado = {};
+    this.ocupado.set(false);
+    this.cargandoVehiculosTurno.set(false);
+    const fecha = this.fecha;
+    const repartidor = this.repartidor;
+    if (!fecha || !repartidor) return;
+
+    this.cargandoVehiculosTurno.set(true);
+    this.ocupado.set(true);
+    this.error.set('');
+    try {
+      const ids = await this.service.vehiculosTurno(fecha, repartidor);
+      if (secuencia !== this.secuenciaVehiculosTurno || fecha !== this.fecha || repartidor !== this.repartidor) return;
+      this.vehiculosTurno.set(ids);
+      if (ids.length === 1) {
+        this.vehiculo = ids[0];
+        this.ocupado.set(false);
+        await this.consultarTurno();
+      }
+    } catch (e) {
+      if (secuencia === this.secuenciaVehiculosTurno) this.error.set(this.service.mensajeError(e, 'No se pudieron buscar los vehículos usados en ese turno.'));
+    } finally {
+      if (secuencia === this.secuenciaVehiculosTurno) {
+        this.cargandoVehiculosTurno.set(false);
+        this.ocupado.set(false);
+      }
+    }
+  }
+
+  async consultarTurno(): Promise<void> {
+    const fecha = this.fecha;
+    const repartidor = this.repartidor;
+    const vehiculo = this.vehiculo;
+    if (!fecha || !repartidor || !vehiculo || !this.vehiculosTurno().includes(vehiculo)) {
+      this.resultadoTurno.set(null);
+      return;
+    }
+    const secuencia = ++this.secuenciaConsultaTurno;
+    this.ocupado.set(true);
+    this.error.set('');
+    try {
+      const turno = await this.service.turnoOperativo(fecha, repartidor, vehiculo);
+      if (secuencia !== this.secuenciaConsultaTurno || fecha !== this.fecha || repartidor !== this.repartidor || vehiculo !== this.vehiculo) return;
+      this.efectivo = null;
+      this.observacion = '';
+      this.stockDeclarado = {};
+      this.resultadoTurno.set(turno);
+    } catch (e) {
+      if (secuencia === this.secuenciaConsultaTurno) this.error.set(this.service.mensajeError(e, 'No se pudo consultar el turno.'));
+    } finally {
+      if (secuencia === this.secuenciaConsultaTurno) this.ocupado.set(false);
+    }
   }
 
   private async consultar(fn: () => Promise<void>): Promise<void> {
@@ -164,28 +236,38 @@ export class OperacionesPanelComponent {
   }
 
   actualizar(): Promise<void> {
+    if (this.modo() === 'turno') return this.consultarTurno();
     return this.consultar(async () => {
       switch (this.modo()) {
         case 'cola': this.seguimiento.set(await this.service.seguimientoOperativo()); break;
         case 'alertas': this.alertas.set(await this.service.alertasOperativas()); break;
         case 'calidad': this.calidad.set(await this.service.calidadEta(this.desde, this.fecha)); break;
-        case 'turno': {
-          const { fecha, repartidor, vehiculo } = this;
-          const turno = await this.service.turnoOperativo(fecha, repartidor, vehiculo);
-          if (fecha !== this.fecha || repartidor !== this.repartidor || vehiculo !== this.vehiculo) return;
-          this.efectivo = null;
-          this.observacion = '';
-          this.stockDeclarado = {};
-          this.resultadoTurno.set(turno);
-          break;
-        }
+        case 'turno': break;
       }
     });
+  }
+
+  diferenciaLegible(diferencia: number): string {
+    const minutos = new Intl.NumberFormat('es-PE', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.abs(diferencia));
+    if (diferencia < -0.05) return `${minutos} min antes`;
+    if (diferencia > 0.05) return `${minutos} min después`;
+    return `${minutos} min (sin diferencia)`;
+  }
+
+  diferenciaEfectivo(diferencia: number): string {
+    const monto = new Intl.NumberFormat('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(diferencia));
+    if (diferencia < -0.005) return `Faltante S/ ${monto}`;
+    if (diferencia > 0.005) return `Sobrante S/ ${monto}`;
+    return 'Efectivo conciliado';
   }
 
   diferenciaStock(productoId: string, esperado: number, guardada?: number): number | null {
     const declarado = this.stockDeclarado[productoId];
     return guardada ?? (declarado == null ? null : declarado - esperado);
+  }
+
+  cambiarStockDeclarado(productoId: string, valor: number | null): void {
+    this.stockDeclarado = { ...this.stockDeclarado, [productoId]: valor };
   }
 
   async registrarTurno(): Promise<void> {
