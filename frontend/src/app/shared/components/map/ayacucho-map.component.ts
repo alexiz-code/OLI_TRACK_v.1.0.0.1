@@ -1092,7 +1092,7 @@ private async initMap(): Promise<void> {
     this.lastRouteRequestAt = Date.now();
 
     try {
-      const route = await this.rutasService.calcular(originRequested, cliente.ubicacion);
+      const route = await this.rutasService.calcular(originRequested, cliente.ubicacion, repartidor?.id);
       if (requestId !== this.generacionSolicitudManual) return;
       if (route.estado !== 'OK' || route.geometria.length < 2) {
         throw new Error('OSRM devolvió una ruta vacía.');
@@ -1157,7 +1157,16 @@ private async initMap(): Promise<void> {
     return repartidor?.nombreUsuario || 'Repartidor no disponible';
   }
 
+  etiquetaEstimacion(tipo?: string): string {
+    if (tipo === 'CON_TRAFICO_HISTORICO') return 'Con tráfico histórico';
+    if (tipo === 'CON_TRAFICO_EN_VIVO') return 'Con tráfico en vivo';
+    return 'Estimación base';
+  }
+
   private diagnosticoComparacion(result: ComparacionRepartidoresResponse): string {
+    if (result.repartidores.some(item => item.estado === 'DESTINO_FUERA_COBERTURA')) {
+      return 'El destino está fuera de la cobertura vial disponible para uno o más repartidores.';
+    }
     if (result.repartidores.some(item => item.estado === 'SIN_RUTA')) {
       return 'Hay repartidores elegibles, pero OSRM no encontró una ruta vial para este destino.';
     }
@@ -1182,6 +1191,12 @@ private async initMap(): Promise<void> {
       if (typeof detalle === 'string' && /gps|ubicaci[oó]n/i.test(detalle)) {
         return 'Ruta no disponible: falta una ubicación GPS reciente del repartidor.';
       }
+    }
+    if (error instanceof HttpErrorResponse) {
+      const detail = String(error.error?.message ?? error.error?.mensaje ?? '').toLowerCase();
+      if (detail.includes('cobertura vial')) return 'El destino está fuera de la cobertura vial disponible.';
+      if (detail.includes('ruta vial conectada')) return 'No se encontró una ruta vial entre el origen y el destino.';
+      if ([502, 503, 504].includes(error.status)) return 'El servicio de rutas no está disponible temporalmente.';
     }
     if (error instanceof HttpErrorResponse && [404, 502, 504].includes(error.status)) {
       return 'Ruta vial no disponible. El destino podría estar fuera de la cobertura vial.';

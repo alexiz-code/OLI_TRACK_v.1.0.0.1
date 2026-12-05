@@ -1063,7 +1063,7 @@ public class PedidoService {
                             .map(ubicacion -> new UbicacionDTO(ubicacion.getLatitud(), ubicacion.getLongitud()))
                             .forEach(paradas::add);
                     paradas.add(destino);
-                    return osrmService.calcularDuracionSecuencial(paradas);
+                    return osrmService.calcularDuracionSecuencial(paradas, repartidor);
                 });
     }
 

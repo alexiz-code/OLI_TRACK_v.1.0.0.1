@@ -7,6 +7,7 @@ export interface RutaResponse {
     longitud: number;
   }>;
   repartidorId: string | null;
+  tipoEstimacion?: string;
 }
 
 export interface ComparacionRepartidoresResponse {
@@ -17,5 +18,6 @@ export interface ComparacionRepartidoresResponse {
     estado: string;
     distanciaKm: number | null;
     duracionMinutos: number | null;
+    tipoEstimacion?: string;
   }>;
 }

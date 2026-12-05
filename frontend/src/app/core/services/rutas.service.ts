@@ -16,15 +16,16 @@ export class RutasService {
   private readonly http = inject(HttpClient);
   private readonly base = environment.apiUrl;
 
-  calcular(origen: Ubicacion, destino: Ubicacion): Promise<RutaResponse> {
+  calcular(origen: Ubicacion, destino: Ubicacion, repartidorId?: string): Promise<RutaResponse> {
     const params = new HttpParams()
       .set('latitudOrigen', origen.latitud)
       .set('longitudOrigen', origen.longitud)
       .set('latitudDestino', destino.latitud)
       .set('longitudDestino', destino.longitud);
+    const routeParams = repartidorId ? params.set('repartidorId', repartidorId) : params;
 
     return firstValueFrom(
-      this.http.get<RutaResponse>(`${this.base}/rutas/calcular`, { params })
+      this.http.get<RutaResponse>(`${this.base}/rutas/calcular`, { params: routeParams })
     );
   }
 

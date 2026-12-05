@@ -27,7 +27,11 @@ public record CompararRepartidoresDTO(
             String repartidorId,
             String estado,
             Double distanciaKm,
-            Double duracionMinutos
+            Double duracionMinutos,
+            String tipoEstimacion
     ) {
+        public ResultadoRepartidorDTO(String repartidorId, String estado, Double distanciaKm, Double duracionMinutos) {
+            this(repartidorId, estado, distanciaKm, duracionMinutos, "ESTIMACION_BASE");
+        }
     }
 }

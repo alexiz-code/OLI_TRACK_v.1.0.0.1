@@ -122,7 +122,8 @@
         @if (rutaActual(); as ruta) {
           <p class="text-sm font-semibold text-slate-800" aria-live="polite">
             Ruta por calles: {{ ruta.distanciaKm | number:'1.1-2' }} km ·
-            {{ ruta.duracionMinutos | number:'1.0-0' }} min
+            {{ ruta.duracionMinutos | number:'1.0-0' }} min ·
+            {{ etiquetaEstimacion(ruta.tipoEstimacion) }}
           </p>
         }
 
@@ -139,7 +140,8 @@
                 {{ nombreRepartidor(resultado.repartidorId) }}:
                 @if (resultado.duracionMinutos !== null) {
                   {{ resultado.duracionMinutos | number:'1.0-0' }} min ·
-                  {{ resultado.distanciaKm | number:'1.1-2' }} km
+                  {{ resultado.distanciaKm | number:'1.1-2' }} km ·
+                  {{ etiquetaEstimacion(resultado.tipoEstimacion) }}
                 } @else {
                   sin ruta disponible
                 }

@@ -341,6 +341,62 @@ test('confirmar un pedido individual libera la referencia activa y permite asign
   expect(segunda.estado).toBe('EN_CAMINO');
 });
 
+test('cola individual con Valhalla asigna el segundo pedido mientras OSRM está fuera de servicio', async ({ request }) => {
+  test.skip(process.env.OLITRACK_VALHALLA_E2E !== '1', 'Requiere backend VALHALLA y simulador local configurado para esta regresión.');
+  test.setTimeout(90_000);
+  const adminToken = await signIn(request, seed.users.admin.email);
+  const clientToken = await signIn(request, seed.users.clients[0].email);
+  const createOrder = () => request.post(`${apiOrigin}/pedidos`, {
+    headers: { authorization: `Bearer ${clientToken}` },
+    data: {
+      direccionEntrega: 'Bodega con cola Valhalla, Ayacucho',
+      ubicacionEntrega: { latitud: -13.1588, longitud: -74.2239 },
+      metodoPago: 'EFECTIVO',
+      productos: [{ productoId: seed.product.id, cantidad: 2 }],
+    },
+  });
+
+  const firstResponse = await createOrder();
+  expect(firstResponse.ok(), await firstResponse.text()).toBeTruthy();
+  const firstCreated = await firstResponse.json();
+  let first: any;
+  await expect.poll(async () => {
+    const orders = await apiGet(request, '/pedidos', adminToken);
+    first = orders.find((item: any) => item.id === firstCreated.id);
+    return first?.estado === 'EN_CAMINO' ? first.id : null;
+  }, { timeout: 20_000, intervals: [100, 250, 500, 1000] }).toBeTruthy();
+  first = (await apiGet(request, '/pedidos', adminToken)).find((item: any) => item.id === firstCreated.id);
+  const driver = seed.users.drivers.find(item => item.repartidorId === first.repartidorId)!;
+  const alternate = seed.users.drivers.find(item => item.repartidorId !== driver.repartidorId)!;
+  const disableAlternate = await request.patch(`${apiOrigin}/vehiculos/${alternate.vehiculoId}/estado`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+    data: { estadoOperativo: 'MANTENIMIENTO', motivo: 'Aislar regresión de cola Valhalla' },
+  });
+  expect(disableAlternate.ok(), await disableAlternate.text()).toBeTruthy();
+
+  const secondResponse = await createOrder();
+  expect(secondResponse.ok(), await secondResponse.text()).toBeTruthy();
+  const secondCreated = await secondResponse.json();
+  let second: any;
+  await expect.poll(async () => {
+    const orders = await apiGet(request, '/pedidos', adminToken);
+    second = orders.find((item: any) => item.id === secondCreated.id);
+    return second?.entregasParciales?.some((part: any) =>
+      part.repartidorId === driver.repartidorId && part.estado === 'ASIGNADA') ?? false;
+  }, { timeout: 20_000, intervals: [100, 250, 500, 1000] })
+    .toBeTruthy();
+  second = (await apiGet(request, '/pedidos', adminToken)).find((item: any) => item.id === secondCreated.id);
+  const queued = second.entregasParciales.find((part: any) => part.repartidorId === driver.repartidorId);
+  expect(queued.estado).toBe('ASIGNADA');
+  expect(second.estadoAsignacion).toBe('ASIGNADO');
+  const driverDoc = await request.get(
+    `http://127.0.0.1:8080/v1/projects/demo-olitrack-integration/databases/(default)/documents/repartidores/${driver.repartidorId}`,
+    { headers: { authorization: 'Bearer owner' } },
+  );
+  expect(driverDoc.ok(), await driverDoc.text()).toBeTruthy();
+  expect((await driverDoc.json()).fields.entregaActivaId.stringValue).toBe(first.id);
+});
+
 test('pedido en efectivo 21 unidades muestra GPS y cobro de cada moto, sin acceso a la ruta ajena', async ({ page, browser, request }) => {
   const clientToken = await signIn(request, seed.users.clients[0].email);
   const created = await request.post(`${apiOrigin}/pedidos`, {
@@ -450,7 +506,16 @@ test('incidencia mecánica cierra el intento, reasigna el saldo y tolera envíos
   await page.getByRole('button', { name: 'Reportar incidencia' }).click();
   await page.getByPlaceholder(/Describe brevemente/).fill('Producto con daño visible durante la entrega de prueba.');
   await page.getByLabel('Tipo de incidencia').selectOption({ index: 0 });
+  const closeResponsePromise = page.waitForResponse(response =>
+    response.request().method() === 'PATCH'
+    && response.url().includes(`/pedidos/${order.id}/entregas/${failedDelivery.id}/fallida`));
   await page.getByRole('button', { name: 'Enviar reporte' }).click();
+  const closeResponse = await closeResponsePromise;
+  expect(closeResponse.status(), await closeResponse.text()).toBe(200);
+  const closeResult = await closeResponse.json();
+  expect(closeResult.entregasParciales?.some((delivery: any) =>
+    delivery.id !== failedDelivery.id && delivery.id !== otherDelivery.id
+      && delivery.repartidorId === otherDelivery.repartidorId)).toBeTruthy();
   await expect.poll(async () => {
     const current = await apiGet(request, `/pedidos/${order.id}`, adminToken);
     return current.entregasParciales.find((delivery: any) => delivery.id === failedDelivery.id)?.estado;
@@ -465,11 +530,12 @@ test('incidencia mecánica cierra el intento, reasigna el saldo y tolera envíos
   expect(sourceStock.cargado).toBe(sourceStockBefore.cargado);
 
   const after = await apiGet(request, `/pedidos/${order.id}`, adminToken);
+  const replacementDiagnostic = await apiGet(request, `/pedidos/${order.id}/asignacion`, adminToken);
   const resolved = after.entregasParciales.find((delivery: any) => delivery.id === failedDelivery.id);
   expect(resolved.estado).toBe('RESUELTA');
   const replacement = after.entregasParciales.find((delivery: any) =>
     delivery.id !== failedDelivery.id && delivery.id !== otherDelivery.id && delivery.repartidorId === otherDelivery.repartidorId);
-  expect(replacement).toBeTruthy();
+  expect(replacement, JSON.stringify({ after, replacementDiagnostic })).toBeTruthy();
   expect(replacement.productos[0].cantidadAsignada).toBe(failedQuantity);
   expect(after.entregasParciales).toHaveLength(3);
   expect(after.estado).toBe('EN_CAMINO');

@@ -68,7 +68,7 @@ class RutaControllerTest {
         when(repartidorRepository.findByUsuarioId("usuario-repartidor"))
                 .thenReturn(Mono.just(repartidor));
         when(repartidorRepository.findById("repartidor-1")).thenReturn(Mono.just(repartidor));
-        when(osrmService.calcularRuta(any(), any())).thenReturn(Mono.just(ruta));
+        when(osrmService.calcularRutaParaRepartidor(any(), any(), any())).thenReturn(Mono.just(ruta));
 
         StepVerifier.create(controller.calcularRutaPedido("pedido-1")
                         .contextWrite(ReactiveSecurityContextHolder.withAuthentication(
@@ -79,9 +79,10 @@ class RutaControllerTest {
                 })
                 .verifyComplete();
 
-        verify(osrmService).calcularRuta(
+        verify(osrmService).calcularRutaParaRepartidor(
                 new com.example.backend.dto.UbicacionDTO(-13.16, -74.22),
-                new com.example.backend.dto.UbicacionDTO(-13.15, -74.21)
+                new com.example.backend.dto.UbicacionDTO(-13.15, -74.21),
+                repartidor
         );
     }
 
@@ -110,7 +111,7 @@ class RutaControllerTest {
                 .thenReturn(Mono.just(cliente("cliente-1", "usuario-cliente")));
         when(repartidorRepository.findById("repartidor-1"))
                 .thenReturn(Mono.just(repartidor("repartidor-1", "usuario-repartidor")));
-        when(osrmService.calcularRuta(any(), any())).thenReturn(Mono.just(
+        when(osrmService.calcularRutaParaRepartidor(any(), any(), any())).thenReturn(Mono.just(
                 new RutaDTO("OK", 2.0, 5.0, List.of(), "repartidor-1")
         ));
 
@@ -156,7 +157,7 @@ class RutaControllerTest {
         when(pedidoRepository.findById("pedido-1")).thenReturn(Mono.just(pedidoAsignado("repartidor-1")));
         when(repartidorRepository.findByUsuarioId("usuario-repartidor")).thenReturn(Mono.just(repartidor));
         when(repartidorRepository.findById("repartidor-1")).thenReturn(Mono.just(repartidor));
-        when(osrmService.calcularRuta(any(), any())).thenReturn(Mono.just(
+        when(osrmService.calcularRutaParaRepartidor(any(), any(), any())).thenReturn(Mono.just(
                 new RutaDTO("OK", 2.5, 8.0, List.of(), "repartidor-1")));
 
         StepVerifier.create(controller.calcularRutaEntregaParcial("entrega-propia")

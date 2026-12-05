@@ -39,6 +39,12 @@ public class OsrmProperties {
     @Max(100)
     private int maxTableCandidates = 50;
 
+    /** Motor seleccionable para las rutas; OSRM conserva el comportamiento por defecto. */
+    private String engine = "OSRM";
+    private String valhallaBaseUrl = "http://127.0.0.1:8002";
+    private long valhallaTimeoutMs = 8000;
+    private String timezone = "America/Lima";
+
     public String getBaseUrl() {
         return baseUrl;
     }
@@ -79,4 +85,13 @@ public class OsrmProperties {
     public void setMaxTableCandidates(int maxTableCandidates) {
         this.maxTableCandidates = maxTableCandidates;
     }
+
+    public String getEngine() { return engine; }
+    public void setEngine(String engine) { this.engine = engine; }
+    public String getValhallaBaseUrl() { return valhallaBaseUrl; }
+    public void setValhallaBaseUrl(String valhallaBaseUrl) { this.valhallaBaseUrl = valhallaBaseUrl; }
+    public long getValhallaTimeoutMs() { return valhallaTimeoutMs; }
+    public void setValhallaTimeoutMs(long valhallaTimeoutMs) { this.valhallaTimeoutMs = valhallaTimeoutMs; }
+    public String getTimezone() { return timezone; }
+    public void setTimezone(String timezone) { this.timezone = timezone; }
 }

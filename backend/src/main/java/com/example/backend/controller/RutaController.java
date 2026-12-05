@@ -57,12 +57,15 @@ public class RutaController {
             @RequestParam("latitudOrigen") Double latitudOrigen,
             @RequestParam("longitudOrigen") Double longitudOrigen,
             @RequestParam("latitudDestino") Double latitudDestino,
-            @RequestParam("longitudDestino") Double longitudDestino
+            @RequestParam("longitudDestino") Double longitudDestino,
+            @RequestParam(value = "repartidorId", required = false) String repartidorId
     ) {
-        return osrmService.calcularRuta(
-                new UbicacionDTO(latitudOrigen, longitudOrigen),
-                new UbicacionDTO(latitudDestino, longitudDestino)
-        );
+        UbicacionDTO origen = new UbicacionDTO(latitudOrigen, longitudOrigen);
+        UbicacionDTO destino = new UbicacionDTO(latitudDestino, longitudDestino);
+        if (repartidorId == null || repartidorId.isBlank()) return osrmService.calcularRuta(origen, destino);
+        return repartidorRepository.findById(repartidorId)
+                .switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Repartidor", repartidorId)))
+                .flatMap(repartidor -> osrmService.calcularRutaParaRepartidor(origen, destino, repartidor));
     }
 
     @GetMapping("/pedidos/{pedidoId}")
@@ -183,13 +186,14 @@ public class RutaController {
                 pedido.getUbicacionEntrega().getLatitud(),
                 pedido.getUbicacionEntrega().getLongitud()
         );
-        return osrmService.calcularRuta(origen, destino)
+        return osrmService.calcularRutaParaRepartidor(origen, destino, repartidor)
                 .map(ruta -> new RutaDTO(
                         ruta.estado(),
                         ruta.distanciaKm(),
                         ruta.duracionMinutos(),
                         ruta.geometria(),
-                        repartidor.getId()
+                        repartidor.getId(),
+                        ruta.tipoEstimacion()
                 ));
     }
 
