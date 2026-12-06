@@ -21,4 +21,6 @@ export interface Notificacion {
   mensaje: string;
   leida: boolean;
   creadoEn: string;
+  tipo?: string;
+  pedidoId?: string;
 }

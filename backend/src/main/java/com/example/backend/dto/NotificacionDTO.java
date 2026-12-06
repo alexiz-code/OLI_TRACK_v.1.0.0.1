@@ -20,5 +20,7 @@ public class NotificacionDTO {
         private String mensaje;
         private boolean leida;
         private Date creadoEn;
+        private String tipo;
+        private String pedidoId;
     }
 }

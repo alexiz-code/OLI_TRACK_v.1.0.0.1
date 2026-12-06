@@ -11,6 +11,7 @@ export interface Producto {
   activo: boolean;
   creadoEn: string;
   stockDisponible?: number;
+  disponible?: boolean;
 }
 
 export interface ProductoRequest {

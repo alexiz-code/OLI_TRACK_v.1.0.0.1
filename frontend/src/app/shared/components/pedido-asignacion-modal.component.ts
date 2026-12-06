@@ -41,10 +41,10 @@ import { OlitrackService } from '../../core/services/olitrack.service';
                     <h3 class="truncate text-sm font-bold text-slate-800">{{ producto.nombre }}</h3>
                     <p class="text-xs text-slate-500">{{ producto.unidadMedida }}</p>
                     <p class="mt-1 text-sm font-black text-blue-700">S/. {{ producto.precioUnitario.toFixed(2) }}</p>
-                    <p class="text-xs text-slate-500">Stock: {{ producto.stockDisponible ?? 0 }}</p>
+                    <p class="text-xs text-slate-500">La asignación verificará el stock disponible de las motos.</p>
                     <div class="mt-2 flex items-center gap-2">
                       <button type="button" (click)="cambiarCantidad(producto, -1)" class="h-8 w-8 rounded-lg border border-slate-300 font-bold">−</button>
-                      <input type="number" min="0" [max]="producto.stockDisponible ?? 0" [ngModel]="cantidad(producto)"
+                      <input type="number" min="0" step="1" [ngModel]="cantidad(producto)"
                         (ngModelChange)="fijarCantidad(producto, $event)" name="cantidad-{{producto.id}}"
                         class="h-8 w-16 rounded-lg border border-slate-300 text-center text-sm" />
                       <button type="button" (click)="cambiarCantidad(producto, 1)" class="h-8 w-8 rounded-lg border border-slate-300 font-bold">+</button>
@@ -141,7 +141,8 @@ export class PedidoAsignacionModalComponent {
   }
 
   fijarCantidad(producto: Producto, value: number): void {
-    const cantidad = Math.max(0, Math.min(Number(value) || 0, producto.stockDisponible ?? 0));
+    // The planner can fulfil a request from several vehicle inventories; plant stock is not a limit here.
+    const cantidad = Math.max(0, Math.min(Math.floor(Number(value) || 0), Number.MAX_SAFE_INTEGER));
     this.actualizarLinea(producto, cantidad);
   }
 

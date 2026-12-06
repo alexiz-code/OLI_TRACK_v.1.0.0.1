@@ -11,7 +11,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 @SpringBootTest(properties = {
         "osrm.base-url=http://localhost:5000",
-        "osrm.iam-enabled=false"
+        "osrm.iam-enabled=false",
+        "app.reservaciones.scheduler-enabled=false"
 })
 class BackendApplicationTests {
 

@@ -7,13 +7,13 @@ import { NavbarComponent } from '../../shared/components/navbar/navbar.component
 import { AyacuchoMapComponent } from '../../shared/components/map/ayacucho-map.component';
 import { IncidenciasChartsComponent } from '../../shared/components/incidencias-charts.component';
 import { OperacionesPanelComponent } from '../../shared/components/operaciones-panel.component';
-import { PedidoHistorialComponent } from '../../shared/components/pedido-historial.component';
 import { PedidoEvidenciaComponent } from '../../shared/components/pedido-evidencia.component';
 import { PedidoAsignacionModalComponent } from '../../shared/components/pedido-asignacion-modal.component';
 import { KardexConsultaComponent } from '../../shared/components/kardex-consulta.component';
 import { StockVehiculoModalComponent } from '../../shared/components/stock-vehiculo-modal.component';
 import { AdminVehiclesComponent } from '../admin/admin-vehicles.component';
 import { EntregaParcialResolucionComponent } from '../../shared/components/entrega-parcial-resolucion.component';
+import { ReservacionPedidoComponent } from '../../shared/components/reservacion-pedido.component';
 import { agruparIngresos, AgrupacionIngresos } from '../shared/reporte-periodo';
 import { Producto } from '../../core/models/producto.models';
 
@@ -44,13 +44,13 @@ type Vista =
     AyacuchoMapComponent,
     IncidenciasChartsComponent,
     OperacionesPanelComponent,
-    PedidoHistorialComponent,
     PedidoEvidenciaComponent,
     PedidoAsignacionModalComponent,
     KardexConsultaComponent,
     StockVehiculoModalComponent,
     AdminVehiclesComponent,
-    EntregaParcialResolucionComponent
+    EntregaParcialResolucionComponent,
+    ReservacionPedidoComponent
   ],
   templateUrl: './supervisor-operations.component.html'
 })
@@ -277,6 +277,8 @@ export class SupervisorOperationsComponent implements OnInit {
 
     } else if (v === 'SEGUIMIENTO') {
       await Promise.all([this.service.reloadRepartidores(), this.service.listarVehiculos(), this.service.reloadPedidosAdmin()]);
+    } else if (v === 'KARDEX') {
+      await Promise.all([this.service.reloadRepartidores(), this.service.listarVehiculos(), this.service.reloadProductos(), this.service.reloadPedidosAdmin()]);
     } else if (v === 'REPORTES') {
 
       await Promise.all([

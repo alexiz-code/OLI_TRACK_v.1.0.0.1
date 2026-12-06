@@ -11,6 +11,7 @@ import com.example.backend.model.EntregaParcial;
 import com.example.backend.model.EstadoEntregaParcial;
 import com.example.backend.model.LineaEntregaParcial;
 import com.example.backend.model.DetallePedido;
+import com.example.backend.model.MetodoPago;
 import com.example.backend.repository.DetallePedidoRepository;
 import com.example.backend.repository.EntregaParcialRepository;
 import com.example.backend.repository.IncidenciaRepository;
@@ -208,6 +209,7 @@ class ReporteServiceTest {
         pedido.setEstado(EstadoPedido.ENTREGADO);
         pedido.setModalidadReparto(ModalidadReparto.MULTIPLE);
         pedido.setTotal(new BigDecimal("500.00"));
+        pedido.setMetodoPago(MetodoPago.YAPE);
         EntregaParcial domingo = entrega("part-sun", pedido.getId(), "moto-20", "2026-11-01T12:00:00Z",
                 new LineaEntregaParcial("bolsa", 20, 20));
         EntregaParcial lunes = entrega("part-mon", pedido.getId(), "moto-30", "2026-11-02T12:00:00Z",
@@ -229,8 +231,58 @@ class ReporteServiceTest {
                     assertEquals(1, lunesFila.getEntregasParciales());
                     assertEquals(new BigDecimal("300.00"), lunesFila.getIngresosPedidos());
                     assertEquals(1, cierre.getPedidosEntregados());
+                    assertEquals(1, domingoFila.getCobrosYape());
+                    assertEquals(new BigDecimal("200.00"), domingoFila.getIngresosYape());
+                    assertEquals(1, lunesFila.getCobrosYape());
+                    assertEquals(new BigDecimal("300.00"), lunesFila.getIngresosYape());
                     assertEquals(2, filas.stream().mapToLong(ReporteDTO.IngresoDiarioRepartidorDTO::getEntregasParciales).sum());
                     assertEquals(new BigDecimal("500.00"), filas.stream().map(ReporteDTO.IngresoDiarioRepartidorDTO::getIngresosTotales)
+                            .reduce(BigDecimal.ZERO, BigDecimal::add));
+                }).verifyComplete();
+    }
+
+    @Test
+    void separaCobrosPorMetodoYNoCuentaPartesCanceladasNiIngresosNoCobrados() {
+        Pedido pedidoDividido = pedido("split-cancelled", "09:00:00Z", null, null, null);
+        pedidoDividido.setEstado(EstadoPedido.CANCELADO);
+        pedidoDividido.setModalidadReparto(ModalidadReparto.MULTIPLE);
+        pedidoDividido.setMetodoPago(MetodoPago.YAPE);
+        pedidoDividido.setTotal(new BigDecimal("20.00"));
+        EntregaParcial entregada = entrega("split-delivered", pedidoDividido.getId(), "driver-a", "2026-10-20T02:00:00Z",
+                new LineaEntregaParcial("unit", 2, 2));
+        EntregaParcial cancelada = entrega("split-cancelled-part", pedidoDividido.getId(), "driver-b", "2026-10-20T03:00:00Z",
+                new LineaEntregaParcial("unit", 8, 0));
+        cancelada.setEstado(EstadoEntregaParcial.CANCELADA);
+
+        Pedido plin = pedido("plin-order", "09:00:00Z", "10:00:00Z", null, null);
+        plin.setMetodoPago(MetodoPago.PLIN);
+        plin.setTotal(new BigDecimal("15.00"));
+        plin.setRepartidorId("driver-b");
+
+        VentaLibre efectivo = new VentaLibre();
+        efectivo.setId("cash-sale"); efectivo.setEstado("CONFIRMADA"); efectivo.setMetodoPago(MetodoPago.EFECTIVO);
+        efectivo.setRepartidorId("driver-a"); efectivo.setTotal(new BigDecimal("8.00"));
+        efectivo.setCreadoEn(fecha("11:00:00Z"));
+
+        when(pedidoRepository.findAll()).thenReturn(Flux.just(pedidoDividido, plin));
+        when(ventaLibreRepository.findAll()).thenReturn(Flux.just(efectivo));
+        when(detallePedidoRepository.findAll()).thenReturn(Flux.just(detalle(pedidoDividido.getId(), "unit", 10, "20.00")));
+        when(entregaParcialRepository.findAll()).thenReturn(Flux.just(entregada, cancelada));
+
+        StepVerifier.create(reporteService.ingresosDiariosPorRepartidor())
+                .assertNext(filas -> {
+                    var driverA = filas.stream().filter(f -> "driver-a".equals(f.getRepartidorId())).findFirst().orElseThrow();
+                    var driverB = filas.stream().filter(f -> "driver-b".equals(f.getRepartidorId())).findFirst().orElseThrow();
+                    assertEquals(new BigDecimal("12.00"), driverA.getIngresosTotales());
+                    assertEquals(1, driverA.getCobrosEfectivo());
+                    assertEquals(new BigDecimal("8.00"), driverA.getIngresosEfectivo());
+                    assertEquals(1, driverA.getCobrosYape());
+                    assertEquals(new BigDecimal("4.00"), driverA.getIngresosYape());
+                    assertEquals(new BigDecimal("15.00"), driverB.getIngresosTotales());
+                    assertEquals(1, driverB.getCobrosPlin());
+                    assertEquals(new BigDecimal("15.00"), driverB.getIngresosPlin());
+                    assertEquals(0, driverB.getCobrosYape());
+                    assertEquals(new BigDecimal("27.00"), filas.stream().map(ReporteDTO.IngresoDiarioRepartidorDTO::getIngresosTotales)
                             .reduce(BigDecimal.ZERO, BigDecimal::add));
                 }).verifyComplete();
     }

@@ -84,12 +84,23 @@ public class ProductoService {
 
     /** Catálogo visible para clientes: solo productos activos, con su disponibilidad (HU-060). */
     public Flux<ProductoDTO.Response> listarActivos() {
-        return conStock(productoRepository.findByActivoTrue());
+        return catalogoPublico(conStock(productoRepository.findByActivoTrue()));
     }
 
     public Flux<ProductoDTO.Response> listarPorCategoria(String categoria) {
-        return conStock(productoRepository.findByActivoTrue()
-                .filter(producto -> categoria.equals(producto.getCategoria())));
+        return catalogoPublico(conStock(productoRepository.findByActivoTrue()
+                .filter(producto -> categoria.equals(producto.getCategoria()))));
+    }
+
+    public Mono<ProductoDTO.Response> obtenerPorIdPublico(String id) {
+        return catalogoPublico(obtenerPorId(id));
+    }
+
+    private Flux<ProductoDTO.Response> catalogoPublico(Flux<ProductoDTO.Response> productos) {
+        return productos.map(dto -> { dto.setDisponible(dto.getStockDisponible() != null && dto.getStockDisponible() > 0); dto.setStockDisponible(null); return dto; });
+    }
+    private Mono<ProductoDTO.Response> catalogoPublico(Mono<ProductoDTO.Response> producto) {
+        return producto.map(dto -> { dto.setDisponible(dto.getStockDisponible() != null && dto.getStockDisponible() > 0); dto.setStockDisponible(null); return dto; });
     }
 
     private Mono<ProductoDTO.Response> conStock(Producto producto) {

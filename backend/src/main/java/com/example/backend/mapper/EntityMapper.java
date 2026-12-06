@@ -179,6 +179,7 @@ public class EntityMapper {
                 model.isActivo(),
                 model.getCreadoEn(),
                 null,
+                null,
                 model.getPesoUnitarioKg()
         );
     }
@@ -243,6 +244,7 @@ public class EntityMapper {
                 productos,
                 model.getCreadoEn(),
                 model.getEntregadoEn(),
+                model.getEntregaProgramadaEn(),
                 toHistorialDTO(model.getHistorialEstados()),
                 model.isEntregaAceptada(),
                 model.getLlegadaEn(),
@@ -396,7 +398,9 @@ public class EntityMapper {
                 model.getTitulo(),
                 model.getMensaje(),
                 model.isLeida(),
-                model.getCreadoEn()
+                model.getCreadoEn(),
+                model.getTipo(),
+                model.getPedidoId()
         );
     }
 }

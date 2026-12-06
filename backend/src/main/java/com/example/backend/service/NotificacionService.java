@@ -10,6 +10,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.http.HttpStatus;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 
 /**
  * Genera y expone notificaciones internas (persistidas en Firestore). No
@@ -32,6 +34,23 @@ public class NotificacionService {
         notificacion.setDestinatarioUsuarioId(destinatarioUsuarioId);
         notificacion.setTitulo(titulo);
         notificacion.setMensaje(mensaje);
+        notificacion.setLeida(false);
+        return notificacionRepository.save(notificacion).then();
+    }
+
+    /** Persiste un solo aviso por asignación, incluso si el flujo se reintenta. */
+    public Mono<Void> crearAsignacionPedido(String destinatarioUsuarioId, String pedidoId,
+                                            String numeroPedido, String eventoId) {
+        if (destinatarioUsuarioId == null || pedidoId == null || eventoId == null) return Mono.empty();
+        Notificacion notificacion = new Notificacion();
+        String clave = destinatarioUsuarioId + "|ASIGNACION_PEDIDO|" + eventoId;
+        notificacion.setId(UUID.nameUUIDFromBytes(clave.getBytes(StandardCharsets.UTF_8)).toString());
+        notificacion.setDestinatarioUsuarioId(destinatarioUsuarioId);
+        notificacion.setTitulo("Nuevo pedido asignado");
+        notificacion.setMensaje("Se te asignó el pedido " + numeroPedido + ".");
+        notificacion.setTipo("ASIGNACION_PEDIDO");
+        notificacion.setPedidoId(pedidoId);
+        notificacion.setEventoId(eventoId);
         notificacion.setLeida(false);
         return notificacionRepository.save(notificacion).then();
     }

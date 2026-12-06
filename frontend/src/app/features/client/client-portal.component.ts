@@ -15,6 +15,7 @@ import { OlitrackService } from '../../core/services/olitrack.service';
 import { NavbarComponent } from '../../shared/components/navbar/navbar.component';
 import { AyacuchoMapComponent } from '../../shared/components/map/ayacucho-map.component';
 import { PedidoEvidenciaComponent } from '../../shared/components/pedido-evidencia.component';
+import { ReservacionPedidoComponent } from '../../shared/components/reservacion-pedido.component';
 import { MetodoPago } from '../../core/models/olitrack.models';
 
 @Component({
@@ -25,7 +26,8 @@ import { MetodoPago } from '../../core/models/olitrack.models';
     DatePipe,
     NavbarComponent,
     AyacuchoMapComponent,
-    PedidoEvidenciaComponent
+    PedidoEvidenciaComponent,
+    ReservacionPedidoComponent
   ],
   templateUrl: './client-portal.component.html',
   styleUrl: './client-portal.component.css'
@@ -49,10 +51,20 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
   );
 
   readonly selectedMetodo = signal<MetodoPago>('YAPE');
+  readonly cantidadesCatalogo = signal<Record<string, number>>({});
 
   errorPerfil = '';
   errorCheckout = '';
   errorComprobante = '';
+
+  cantidadProducto(productoId: string): number { return this.cantidadesCatalogo()[productoId] ?? 1; }
+  cambiarCantidadProducto(productoId: string, valor: unknown): void {
+    const numero = Number(valor);
+    this.cantidadesCatalogo.update(actual => ({ ...actual, [productoId]: Number.isInteger(numero) && numero > 0 ? numero : 1 }));
+  }
+  agregarCantidad(producto: import('../../core/models/olitrack.models').Producto): void {
+    this.service.addToCart(producto, this.cantidadProducto(producto.id));
+  }
 
   checkoutDireccion = '';
   checkoutObservaciones = '';

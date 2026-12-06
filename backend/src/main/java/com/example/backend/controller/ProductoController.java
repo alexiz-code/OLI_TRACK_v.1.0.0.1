@@ -100,7 +100,7 @@ public class ProductoController {
     public Mono<ProductoDTO.Response> obtenerPorId(
             @PathVariable String id) {
 
-        return productoService.obtenerPorId(id);
+        return productoService.obtenerPorIdPublico(id);
     }
 
     /**

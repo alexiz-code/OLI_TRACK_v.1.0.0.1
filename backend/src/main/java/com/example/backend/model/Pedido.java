@@ -103,4 +103,6 @@ public class Pedido implements EntidadFirestore {
     private Date creadoEn;
 
     private Date entregadoEn;
+    /** Requested delivery instant for orders created from a scheduled reservation. */
+    private Date entregaProgramadaEn;
 }

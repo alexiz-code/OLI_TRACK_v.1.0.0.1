@@ -77,6 +77,8 @@ class PedidoCreacionInventarioTest {
         producto.setId("producto-1");
         producto.setPrecioUnitario(new BigDecimal("3.50"));
         when(productoRepository.findById("producto-1")).thenReturn(Mono.just(producto));
+        when(inventarioService.obtenerPorProductoId("producto-1")).thenReturn(Mono.just(
+                new com.example.backend.dto.InventarioDTO.Response("inv-1", "producto-1", 10, 0, 0, null)));
         java.util.concurrent.atomic.AtomicInteger saves = new java.util.concurrent.atomic.AtomicInteger();
         when(pedidoRepository.crearConNumeroComercial(any(Pedido.class)))
                 .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
@@ -108,4 +110,5 @@ class PedidoCreacionInventarioTest {
         verify(pedidoRepository, never()).deleteById(anyString());
         verify(detallePedidoRepository, never()).deleteByPedidoId(anyString());
     }
+
 }

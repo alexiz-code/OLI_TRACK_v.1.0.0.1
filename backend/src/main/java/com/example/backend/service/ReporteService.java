@@ -88,7 +88,9 @@ public class ReporteService {
                         AcumuladoIngreso fila = acumulados.computeIfAbsent(fecha + "|" + responsable,
                                 clave -> new AcumuladoIngreso(fecha, responsable));
                         fila.pedidosEntregados++;
-                        if (pedido.getTotal() != null) fila.ingresosPedidos = fila.ingresosPedidos.add(pedido.getTotal());
+                        BigDecimal monto = pedido.getTotal() == null ? BigDecimal.ZERO : pedido.getTotal();
+                        fila.ingresosPedidos = fila.ingresosPedidos.add(monto);
+                        fila.registrarCobro(pedido.getMetodoPago(), monto);
                     }
                     Map<String, List<DetallePedido>> detalles = datos.getT4().stream()
                             .collect(Collectors.groupingBy(DetallePedido::getPedidoId));
@@ -117,7 +119,9 @@ public class ReporteService {
                                 .sorted(Comparator.comparing(EntregaParcial::getEntregadoEn)).toList()) {
                             String responsable = entrega.getRepartidorId() == null || entrega.getRepartidorId().isBlank()
                                     ? "SIN_DESGLOSE" : entrega.getRepartidorId();
-                            agregarEntregaParcial(acumulados, formato.format(entrega.getEntregadoEn()), responsable);
+                            AcumuladoIngreso ingresoEntrega = agregarEntregaParcial(
+                                    acumulados, formato.format(entrega.getEntregadoEn()), responsable);
+                            ingresoEntrega.registrarCobro(pedido.getMetodoPago(), BigDecimal.ZERO);
                             if (entrega.getProductos() == null || entrega.getProductos().isEmpty()) {
                                 continue;
                             }
@@ -143,7 +147,8 @@ public class ReporteService {
                                 lineaVerificable = true;
                             }
                             if (lineaVerificable && entrega.getEntregadoEn() != null) {
-                                ingresosPartes.add(new IngresoParcial(formato.format(entrega.getEntregadoEn()), responsable, monto));
+                                ingresosPartes.add(new IngresoParcial(formato.format(entrega.getEntregadoEn()), responsable,
+                                        monto, pedido.getMetodoPago()));
                             }
                         }
 
@@ -156,7 +161,8 @@ public class ReporteService {
                                 && atribuible.compareTo(pedido.getTotal()) > 0;
                         if (conflictoTotal) ingresosPartes.clear();
                         for (IngresoParcial ingreso : ingresosPartes) {
-                            agregarMontoParcial(acumulados, ingreso.fecha(), ingreso.repartidorId(), ingreso.monto());
+                            AcumuladoIngreso fila = agregarMontoParcial(acumulados, ingreso.fecha(), ingreso.repartidorId(), ingreso.monto());
+                            fila.agregarImporteMetodo(ingreso.metodoPago(), ingreso.monto());
                         }
                         if (pedidoCerrado) {
                             String fechaCierre = fechaCierre(pedido, partes, formato);
@@ -164,14 +170,19 @@ public class ReporteService {
                             if (ingresosPartes.isEmpty()) {
                                 if (pedido.getTotal() != null) {
                                     if (fechaCierre != null) {
-                                        agregarIngreso(acumulados, fechaCierre, "SIN_DESGLOSE", pedido.getTotal(), 0);
+                                        AcumuladoIngreso fila = agregarIngreso(acumulados, fechaCierre, "SIN_DESGLOSE", pedido.getTotal(), 0);
+                                        if (partes.isEmpty()) fila.registrarCobro(pedido.getMetodoPago(), pedido.getTotal());
+                                        else fila.agregarImporteMetodo(pedido.getMetodoPago(), pedido.getTotal());
                                     }
                                 }
                             } else {
                                 BigDecimal restante = pedido.getTotal() == null ? BigDecimal.ZERO
                                         : pedido.getTotal().subtract(atribuible).max(BigDecimal.ZERO);
                                 if (restante.signum() > 0) {
-                                    if (fechaCierre != null) agregarIngreso(acumulados, fechaCierre, "SIN_DESGLOSE", restante, 0);
+                                    if (fechaCierre != null) {
+                                        AcumuladoIngreso fila = agregarIngreso(acumulados, fechaCierre, "SIN_DESGLOSE", restante, 0);
+                                        fila.agregarImporteMetodo(pedido.getMetodoPago(), restante);
+                                    }
                                 }
                             }
                         }
@@ -184,7 +195,9 @@ public class ReporteService {
                         AcumuladoIngreso fila = acumulados.computeIfAbsent(fecha + "|" + responsable,
                                 clave -> new AcumuladoIngreso(fecha, responsable));
                         fila.ventasLibres++;
-                        if (venta.getTotal() != null) fila.ingresosVentasLibres = fila.ingresosVentasLibres.add(venta.getTotal());
+                        BigDecimal monto = venta.getTotal() == null ? BigDecimal.ZERO : venta.getTotal();
+                        fila.ingresosVentasLibres = fila.ingresosVentasLibres.add(monto);
+                        fila.registrarCobro(venta.getMetodoPago(), monto);
                     }
                     return acumulados.values().stream().map(AcumuladoIngreso::toDto)
                             .sorted(Comparator.comparing(ReporteDTO.IngresoDiarioRepartidorDTO::getFecha).reversed()
@@ -193,25 +206,28 @@ public class ReporteService {
                 });
     }
 
-    private static void agregarIngreso(Map<String, AcumuladoIngreso> acumulados, String fecha, String responsable,
+    private static AcumuladoIngreso agregarIngreso(Map<String, AcumuladoIngreso> acumulados, String fecha, String responsable,
                                        BigDecimal monto, long cantidad) {
         AcumuladoIngreso fila = acumulados.computeIfAbsent(fecha + "|" + responsable,
                 clave -> new AcumuladoIngreso(fecha, responsable));
         fila.pedidosEntregados += cantidad;
         if (monto != null) fila.ingresosPedidos = fila.ingresosPedidos.add(monto);
+        return fila;
     }
 
-    private static void agregarMontoParcial(Map<String, AcumuladoIngreso> acumulados, String fecha,
+    private static AcumuladoIngreso agregarMontoParcial(Map<String, AcumuladoIngreso> acumulados, String fecha,
                                             String responsable, BigDecimal monto) {
         AcumuladoIngreso fila = acumulados.computeIfAbsent(fecha + "|" + responsable,
                 clave -> new AcumuladoIngreso(fecha, responsable));
         fila.ingresosPedidos = fila.ingresosPedidos.add(monto);
+        return fila;
     }
 
-    private static void agregarEntregaParcial(Map<String, AcumuladoIngreso> acumulados, String fecha, String responsable) {
+    private static AcumuladoIngreso agregarEntregaParcial(Map<String, AcumuladoIngreso> acumulados, String fecha, String responsable) {
         AcumuladoIngreso fila = acumulados.computeIfAbsent(fecha + "|" + responsable,
                 clave -> new AcumuladoIngreso(fecha, responsable));
         fila.entregasParciales++;
+        return fila;
     }
 
     private static String fechaCierre(Pedido pedido, List<EntregaParcial> partes, SimpleDateFormat formato) {
@@ -221,7 +237,7 @@ public class ReporteService {
         return ultimaEntrega == null ? null : formato.format(ultimaEntrega);
     }
 
-    private record IngresoParcial(String fecha, String repartidorId, BigDecimal monto) { }
+    private record IngresoParcial(String fecha, String repartidorId, BigDecimal monto, com.example.backend.model.MetodoPago metodoPago) { }
 
     private static final class AcumuladoIngreso {
         private final String fecha;
@@ -231,10 +247,33 @@ public class ReporteService {
         private long ventasLibres;
         private BigDecimal ingresosVentasLibres = BigDecimal.ZERO;
         private long entregasParciales;
+        private long cobrosEfectivo, cobrosYape, cobrosPlin, cobrosOtros;
+        private BigDecimal ingresosEfectivo = BigDecimal.ZERO, ingresosYape = BigDecimal.ZERO,
+                ingresosPlin = BigDecimal.ZERO, ingresosOtros = BigDecimal.ZERO;
         private AcumuladoIngreso(String fecha, String repartidorId) { this.fecha = fecha; this.repartidorId = repartidorId; }
+        private void registrarCobro(com.example.backend.model.MetodoPago metodo, BigDecimal monto) {
+            switch (metodo == null ? "OTROS" : metodo.name()) {
+                case "EFECTIVO" -> cobrosEfectivo++;
+                case "YAPE" -> cobrosYape++;
+                case "PLIN" -> cobrosPlin++;
+                default -> cobrosOtros++;
+            }
+            agregarImporteMetodo(metodo, monto);
+        }
+        private void agregarImporteMetodo(com.example.backend.model.MetodoPago metodo, BigDecimal monto) {
+            BigDecimal valor = monto == null ? BigDecimal.ZERO : monto;
+            switch (metodo == null ? "OTROS" : metodo.name()) {
+                case "EFECTIVO" -> ingresosEfectivo = ingresosEfectivo.add(valor);
+                case "YAPE" -> ingresosYape = ingresosYape.add(valor);
+                case "PLIN" -> ingresosPlin = ingresosPlin.add(valor);
+                default -> ingresosOtros = ingresosOtros.add(valor);
+            }
+        }
         private ReporteDTO.IngresoDiarioRepartidorDTO toDto() {
             return new ReporteDTO.IngresoDiarioRepartidorDTO(fecha, repartidorId, pedidosEntregados,
-                    ingresosPedidos, ventasLibres, ingresosVentasLibres, ingresosPedidos.add(ingresosVentasLibres), entregasParciales);
+                    ingresosPedidos, ventasLibres, ingresosVentasLibres, ingresosPedidos.add(ingresosVentasLibres), entregasParciales,
+                    cobrosEfectivo, ingresosEfectivo, cobrosYape, ingresosYape, cobrosPlin, ingresosPlin,
+                    cobrosOtros, ingresosOtros);
         }
     }
 

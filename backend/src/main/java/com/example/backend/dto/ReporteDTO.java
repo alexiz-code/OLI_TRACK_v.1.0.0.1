@@ -69,5 +69,13 @@ public class ReporteDTO {
         private BigDecimal ingresosVentasLibres;
         private BigDecimal ingresosTotales;
         private long entregasParciales;
+        private long cobrosEfectivo;
+        private BigDecimal ingresosEfectivo;
+        private long cobrosYape;
+        private BigDecimal ingresosYape;
+        private long cobrosPlin;
+        private BigDecimal ingresosPlin;
+        private long cobrosOtros;
+        private BigDecimal ingresosOtros;
     }
 }

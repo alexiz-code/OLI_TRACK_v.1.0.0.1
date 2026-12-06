@@ -34,6 +34,7 @@ public final class Colecciones {
     public static final String VENTAS_LIBRES = "ventasLibres";
     public static final String SECUENCIAS_PEDIDOS = "secuenciasPedidos";
     public static final String BLOQUEOS_OPERATIVOS = "bloqueosOperativos";
+    public static final String RESERVACIONES_PEDIDO = "reservacionesPedido";
 
     private Colecciones() {
     }

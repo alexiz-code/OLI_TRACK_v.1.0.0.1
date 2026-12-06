@@ -22,6 +22,12 @@ public class Notificacion implements EntidadFirestore {
 
     private String titulo;
     private String mensaje;
+    /** Evento funcional para que el cliente solo reproduzca sonido en asignaciones nuevas. */
+    private String tipo;
+    /** ID del pedido asociado, si la notificación permite navegar a él. */
+    private String pedidoId;
+    /** Clave estable de evento para hacer idempotentes los reintentos. */
+    private String eventoId;
     private boolean leida = false;
 
     @ServerTimestamp

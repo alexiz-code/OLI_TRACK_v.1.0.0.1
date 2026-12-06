@@ -183,14 +183,59 @@ public class PedidoService {
 
     public Mono<PedidoDTO.Response> crearPendiente(String clienteId, PedidoDTO.CrearRequest request) {
         return configuracionService.obtener()
-                .flatMap(cfg -> validarPedidoPermitido(cfg, request)
+                .flatMap(cfg -> validarStockTotal(request)
+                        .then(validarPedidoPermitido(cfg, request))
                         .then(resolverUbicacionEntrega(clienteId, request.getUbicacionEntrega()))
                         .flatMap(ubicacionEntrega -> Flux.fromIterable(request.getProductos())
                                 .flatMap(linea -> resolverLinea(linea)
                                         .switchIfEmpty(Mono.error(RecursoNoEncontradoException.de("Producto", linea.getProductoId()))))
                                 .collectList()
                                 .flatMap(lineas -> construirYGuardar(
-                                        clienteId, request, cfg, lineas, ubicacionEntrega.orElse(null)))));
+                                        clienteId, request, cfg, lineas, ubicacionEntrega.orElse(null), null, null, false, null))));
+    }
+
+    /** Creates and dispatches a scheduled reservation using the normal automatic planner.
+     * The reservation ID determines the order ID, making retries converge on one order. */
+    public Mono<PedidoDTO.Response> crearDesdeReservacion(String reservaId, String clienteId, String uid,
+            String direccionEntrega, MetodoPago metodoPago, java.time.LocalDateTime fechaHoraEntrega,
+            List<DetallePedidoDTO> productos) {
+        PedidoDTO.CrearRequest request = new PedidoDTO.CrearRequest(direccionEntrega, null,
+                "Reserva programada ID: " + reservaId, metodoPago, productos);
+        String orderId = UUID.nameUUIDFromBytes(("reservacion:" + reservaId).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+        Mono<PedidoDTO.Response> crearNuevo = configuracionService.obtener()
+                .flatMap(cfg -> resolverUbicacionEntrega(clienteId, null)
+                        .flatMap(ubicacion -> Flux.fromIterable(productos).concatMap(this::resolverLinea).collectList()
+                                .flatMap(lineas -> {
+                                    Date entregaProgramada = Date.from(fechaHoraEntrega.atZone(ZONA_LIMA).toInstant());
+                                    return construirYGuardar(clienteId, request, cfg, lineas, ubicacion.orElse(null),
+                                            orderId, uid, true, entregaProgramada);
+                                })));
+        return pedidoRepository.findById(orderId).flatMap(existing -> {
+            if (StringUtils.hasText(existing.getRepartidorId())) return enriquecer(existing);
+            if (existing.getModalidadReparto() == com.example.backend.model.ModalidadReparto.MULTIPLE
+                    && entregaParcialRepository != null)
+                return entregaParcialRepository.findByPedidoId(orderId).hasElements()
+                        .flatMap(hasParts -> hasParts ? enriquecer(existing) : asignarRepartidorAutomatico(orderId));
+            return asignarRepartidorAutomatico(orderId);
+        }).switchIfEmpty(Mono.defer(() -> crearNuevo));
+    }
+
+    /** Rejects impossible normal orders before persisting them, without disclosing inventory quantities. */
+    private Mono<Void> validarStockTotal(PedidoDTO.CrearRequest request) {
+        Map<String, Integer> demanda = new HashMap<>();
+        for (DetallePedidoDTO linea : request.getProductos()) {
+            if (linea.getCantidad() == null || linea.getCantidad() <= 0) {
+                return Mono.error(new OperacionInvalidaException("La cantidad debe ser un entero mayor que cero."));
+            }
+            demanda.merge(linea.getProductoId(), linea.getCantidad(), Math::addExact);
+        }
+        return Flux.fromIterable(demanda.entrySet()).concatMap(entry -> {
+            Mono<com.example.backend.dto.InventarioDTO.Response> inventario = inventarioService.obtenerPorProductoId(entry.getKey());
+            if (inventario == null) return Mono.just(false);
+            return inventario.onErrorResume(RecursoNoEncontradoException.class, error -> Mono.empty())
+                    .map(stock -> stock.getStockActual() >= entry.getValue()).defaultIfEmpty(false);
+        }).all(Boolean::booleanValue).flatMap(suficiente -> suficiente ? Mono.empty()
+                : Mono.error(new OperacionInvalidaException("No hay disponibilidad para la cantidad solicitada")));
     }
 
     private Mono<Optional<UbicacionDTO>> resolverUbicacionEntrega(
@@ -285,7 +330,9 @@ public class PedidoService {
                                                        PedidoDTO.CrearRequest request,
                                                        ConfiguracionEmpresa cfg,
                                                        List<DetallePedidoDTO> lineas,
-                                                       UbicacionDTO ubicacionEntrega) {
+                                                       UbicacionDTO ubicacionEntrega,
+                                                       String idFijo, String uidFijo, boolean asignacionObligatoria,
+                                                       Date entregaProgramadaEn) {
         BigDecimal total = lineas.stream()
                 .map(DetallePedidoDTO::getSubtotal)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -300,10 +347,11 @@ public class PedidoService {
         pedido.setMetodoPago(request.getMetodoPago());
         pedido.setCostoEnvio(BigDecimal.ZERO);
         pedido.setTiempoEstimadoMinutos(cfg.getTiempoEstimadoEntregaMinutos());
+        pedido.setEntregaProgramadaEn(entregaProgramadaEn);
 
         // Se fija el ID antes de reservar para que la reserva y su compensación sean idempotentes.
-        pedido.setId(UUID.randomUUID().toString());
-        return Mono.defer(() -> uidActual()
+        pedido.setId(idFijo == null ? UUID.randomUUID().toString() : idFijo);
+        return Mono.defer(() -> (uidFijo == null ? uidActual() : Mono.just(uidFijo))
                         .flatMap(uid -> {
                             agregarHistorial(pedido, EstadoPedido.PENDIENTE, uid, "Pedido registrado");
                             return pedidoRepository.crearConNumeroComercial(pedido);
@@ -313,10 +361,15 @@ public class PedidoService {
                                         guardado,
                                         "Pedido registrado",
                                         "Recibimos tu pedido " + guardado.getNumeroComercial() + ". Te avisaremos cuando cambie de estado."
-                                ))
+                                ).onErrorResume(error -> asignacionObligatoria ? Mono.empty() : Mono.error(error)))
                                 .thenReturn(mapper.toDTO(guardado, lineas))
                                 .flatMap(response -> asignarRepartidorAutomatico(guardado.getId())
                                         .onErrorResume(error -> {
+                                            if (asignacionObligatoria) {
+                                                return detallePedidoRepository.deleteByPedidoId(guardado.getId())
+                                                        .then(pedidoRepository.deleteById(guardado.getId()))
+                                                        .onErrorResume(cleanup -> Mono.empty()).then(Mono.error(error));
+                                            }
                                             log.debug("La asignación automática quedó pendiente codigo={}", codigoFalloAsignacion(error));
                                             return registrarFalloAsignacion(guardado.getId(), error)
                                                     .onErrorResume(registroError -> {
@@ -327,7 +380,11 @@ public class PedidoService {
                                                     .then(pedidoRepository.findById(guardado.getId()).flatMap(this::enriquecer))
                                                     .switchIfEmpty(Mono.just(response));
                                         })))
-                        .onErrorResume(error -> limpiarPedidoFallido(pedido.getId(), error)));
+                        .onErrorResume(error -> asignacionObligatoria
+                                ? detallePedidoRepository.deleteByPedidoId(pedido.getId())
+                                    .then(pedidoRepository.deleteById(pedido.getId()).onErrorResume(e -> Mono.empty()))
+                                    .then(Mono.error(error))
+                                : limpiarPedidoFallido(pedido.getId(), error)));
     }
 
     private Mono<Void> registrarFalloAsignacion(String pedidoId, Throwable error) {
@@ -396,6 +453,8 @@ public class PedidoService {
         return Flux.fromIterable(lineas)
                 .concatMap(linea -> {
                     DetallePedido detalle = new DetallePedido();
+                    detalle.setId(UUID.nameUUIDFromBytes((pedido.getId() + ":" + linea.getProductoId())
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
                     detalle.setPedidoId(pedido.getId());
                     detalle.setProductoId(linea.getProductoId());
                     detalle.setCantidad(linea.getCantidad());
@@ -982,9 +1041,10 @@ public class PedidoService {
                                             .flatMap(entregas -> pedidoRepository.finalizarAsignacion(pedido.getId(), token)
                                                     .then(Flux.fromIterable(entregas)
                                                             .flatMap(entrega -> repartidorRepository.findById(entrega.getRepartidorId())
-                                                                    .flatMap(repartidor -> notificacionService.crear(
-                                                                            repartidor.getUsuarioId(), "Entrega parcial asignada",
-                                                                            "Se asignó tu parte del pedido " + pedido.getNumeroComercial() + "."))
+                                                                    .flatMap(repartidor -> notificacionService.crearAsignacionPedido(
+                                                                            repartidor.getUsuarioId(), pedido.getId(),
+                                                                            pedido.getNumeroComercial() == null ? pedido.getId() : pedido.getNumeroComercial(),
+                                                                            "parcial:" + entrega.getId()))
                                                                     .onErrorResume(error -> {
                                                                         log.warn("No se pudo notificar la entrega parcial {}", entrega.getId(), error);
                                                                         return Mono.empty();
@@ -1219,6 +1279,18 @@ public class PedidoService {
                                     ).thenReturn(actualizado))
                                     .flatMap(this::enriquecer);
                         }));
+    }
+
+    /** Cancellation tied to a verified reservation; the reservation service checks caller access first. */
+    public Mono<PedidoDTO.Response> cancelarDesdeReservacion(String pedidoId, String reservacionId) {
+        return buscar(pedidoId).flatMap(pedido -> {
+            if (pedido.getObservaciones() == null || !pedido.getObservaciones().contains("Reserva programada ID: " + reservacionId))
+                return Mono.error(new ApiException(HttpStatus.CONFLICT, "El pedido no corresponde a esta reservaci?n."));
+            if (pedido.getEstado() == EstadoPedido.CANCELADO) return enriquecer(pedido);
+            if (pedido.getEstado() == EstadoPedido.ENTREGADO)
+                return Mono.error(new OperacionInvalidaException("El pedido ya fue entregado y no se puede cancelar."));
+            return cambiarEstado(pedidoId, EstadoPedido.CANCELADO, "Cancelaci?n de reservaci?n " + reservacionId);
+        });
     }
 
     public Mono<PedidoDTO.Response> validar(String pedidoId) {
@@ -1576,12 +1648,11 @@ public class PedidoService {
     private Mono<Void> notificarRepartidorAsignado(Pedido pedido) {
         if (!StringUtils.hasText(pedido.getRepartidorId())) return Mono.empty();
         return repartidorRepository.findById(pedido.getRepartidorId())
-                .flatMap(repartidor -> notificacionService.crear(
-                        repartidor.getUsuarioId(),
-                        "Nueva entrega asignada",
-                        "El pedido #" + corto(pedido.getId()) + " se agregó a tu cola en la posición "
-                                + pedido.getOrdenEntrega() + "."
-                ))
+                .flatMap(repartidor -> notificacionService.crearAsignacionPedido(
+                        repartidor.getUsuarioId(), pedido.getId(),
+                        StringUtils.hasText(pedido.getNumeroComercial()) ? pedido.getNumeroComercial() : "#" + corto(pedido.getId()),
+                        "individual:" + pedido.getId() + ":" + repartidor.getId() + ":"
+                                + (pedido.getAsignadoEn() == null ? "sin-fecha" : pedido.getAsignadoEn().getTime())))
                 .onErrorResume(error -> {
                     log.warn("No se pudo notificar la asignación del pedido {}", pedido.getId(), error);
                     return Mono.empty();

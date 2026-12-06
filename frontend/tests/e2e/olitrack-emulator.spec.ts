@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+﻿import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -91,7 +91,7 @@ function closureTurnId(fecha: string, repartidorId: string, vehiculoId: string):
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-async function createFiftyBagOrder(page: Page) {
+async function createFiftyBagOrder(page: Page, requestedQuantity = 50) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/login');
   await page.locator('#email').fill(seed.users.clients[0].email);
@@ -100,11 +100,10 @@ async function createFiftyBagOrder(page: Page) {
   await expect(page.getByText('Cliente registrado')).toBeVisible();
 
   const productCard = page.locator('article').filter({ hasText: 'Bolsa E2E 5 kg' }).first();
-  await expect(productCard.getByText('Disponible: 50')).toBeVisible();
+  await expect(productCard.getByText('Disponible', { exact: true })).toBeVisible();
+  await productCard.getByRole('spinbutton', { name: 'Cantidad solicitada' }).fill(String(requestedQuantity));
   await productCard.getByRole('button', { name: 'Agregar al carrito' }).click();
-  const increase = page.getByRole('button', { name: 'Aumentar cantidad de Bolsa E2E 5 kg' });
-  for (let quantity = 1; quantity < 50; quantity += 1) await increase.click();
-  await expect(page.locator('aside').getByText('50', { exact: true })).toBeVisible();
+  await expect(page.locator('aside').getByText(String(requestedQuantity), { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Completar pedido' }).click();
   await page.getByRole('button', { name: 'EFECTIVO', exact: true }).click();
   const guardado = page.waitForResponse(r => r.url().endsWith('/api/pedidos') && r.request().method() === 'POST');
@@ -127,6 +126,105 @@ async function loadAdminOrder(request: APIRequestContext) {
   expect(orders[0].entregasParciales).toHaveLength(2);
   return { order: orders[0], adminToken };
 }
+
+test('assignment notification reaches only its driver and does not repeat on reload', async ({ page, browser, request }) => {
+  test.setTimeout(120_000);
+  const driverPages = await Promise.all(seed.users.drivers.slice(0, 2).map(async driver => {
+    const driverPage = await browser.newPage({ permissions: ['geolocation'], geolocation: { latitude: -13.1588, longitude: -74.2239 } });
+    await driverPage.addInitScript(() => {
+      const audio = window.AudioContext;
+      if (!audio) return;
+      const original = audio.prototype.createOscillator;
+      audio.prototype.createOscillator = function (this: AudioContext) {
+        const oscillator = original.call(this);
+        const start = oscillator.start.bind(oscillator);
+        oscillator.start = (when?: number) => {
+          const count = Number(sessionStorage.getItem('assignmentToneCount') ?? '0') + 1;
+          sessionStorage.setItem('assignmentToneCount', String(count));
+          start(when);
+        };
+        return oscillator;
+      };
+    });
+    await login(driverPage, driver.email);
+    await expect(driverPage.getByRole('heading', { name: 'Notificaciones' })).toBeVisible();
+    await driverPage.getByRole('button', { name: 'Activar sonido' }).click();
+    await expect(driverPage.getByText('Sonido activado')).toBeVisible();
+    return driverPage;
+  }));
+
+  const clientPage = await browser.newPage();
+  await createFiftyBagOrder(clientPage, 5);
+  const adminToken = await signIn(request, seed.users.admin.email);
+  let order: any;
+  await expect.poll(async () => {
+    const orders = await apiGet(request, '/pedidos', adminToken);
+    order = orders[0];
+    return order?.repartidorId ?? order?.entregasParciales?.[0]?.repartidorId ?? '';
+  }, { timeout: 45_000 }).not.toBe('');
+  const assignedIds = new Set<string>(order.entregasParciales?.length
+    ? order.entregasParciales.map((delivery: any) => delivery.repartidorId)
+    : [order.repartidorId].filter(Boolean));
+  expect(assignedIds.size).toBe(1);
+  const selectedDriver = seed.users.drivers.find(driver => assignedIds.has(driver.repartidorId));
+  expect(selectedDriver).toBeTruthy();
+  const selectedPage = driverPages[seed.users.drivers.indexOf(selectedDriver!)];
+  const otherDriver = seed.users.drivers.find(driver => driver.repartidorId !== selectedDriver!.repartidorId)!;
+  const otherPage = driverPages[seed.users.drivers.indexOf(otherDriver)];
+  const visibleNumber = order.numeroComercial ?? order.id;
+  await expect(selectedPage.getByText(new RegExp(`Nuevo pedido asignado|${visibleNumber}`)).first()).toBeVisible({ timeout: 20_000 });
+  await expect(otherPage.getByText(visibleNumber, { exact: false })).toHaveCount(0);
+  {
+    await expect.poll(() => selectedPage.evaluate(() => Number(sessionStorage.getItem('assignmentToneCount') ?? '0')), { timeout: 15_000 }).toBe(1);
+    const beforeReload = await selectedPage.evaluate(() => Number(sessionStorage.getItem('assignmentToneCount') ?? '0'));
+    await selectedPage.reload();
+    await expect(selectedPage.getByRole('heading', { name: 'Notificaciones' })).toBeVisible();
+    await expect(selectedPage.getByText(visibleNumber, { exact: false }).first()).toBeVisible();
+    expect(await selectedPage.evaluate(() => Number(sessionStorage.getItem('assignmentToneCount') ?? '0'))).toBe(beforeReload);
+  }
+  await Promise.all([...driverPages, clientPage].map(p => p.close()));
+});
+
+test('admin and supervisor open Yape and Plin order receipts through the protected download action', async ({ page, browser, request }) => {
+  test.setTimeout(120_000);
+  await createFiftyBagOrder(page);
+  const { order } = await loadAdminOrder(request);
+  const fieldsByMethod = {
+    YAPE: { stringValue: 'YAPE' },
+    PLIN: { stringValue: 'PLIN' },
+  };
+  const receiptUrl = `/api/pedidos/${order.id}/evidencia/archivo`;
+  for (const method of ['YAPE', 'PLIN'] as const) {
+    const updateMask = new URLSearchParams();
+    for (const field of ['metodoPago', 'evidenciaUrl', 'evidenciaStoragePath', 'evidenciaContentType']) {
+      updateMask.append('updateMask.fieldPaths', field);
+    }
+    const update = await request.patch(
+      `http://127.0.0.1:8080/v1/projects/demo-olitrack-integration/databases/(default)/documents/pedidos/${order.id}?${updateMask}`,
+      { headers: { authorization: 'Bearer owner' }, data: { fields: {
+        metodoPago: fieldsByMethod[method], evidenciaUrl: { stringValue: receiptUrl },
+        evidenciaStoragePath: { stringValue: `evidencias/${order.id}/${method.toLowerCase()}.png` },
+        evidenciaContentType: { stringValue: 'image/png' },
+      } } },
+    );
+    expect(update.ok(), await update.text()).toBeTruthy();
+
+    const managerPages = await Promise.all([
+      (async () => { const p = await browser.newPage(); await login(p, seed.users.admin.email); await p.getByRole('button', { name: 'Pedidos' }).click(); return p; })(),
+      (async () => { const p = await browser.newPage(); await login(p, seed.users.supervisor.email); await p.getByRole('button', { name: 'Bandeja' }).click(); return p; })(),
+    ]);
+    const imageBody = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/bWQAAAAASUVORK5CYII=', 'base64');
+    for (const managerPage of managerPages) {
+      await managerPage.route(`**${receiptUrl}`, route => route.fulfill({ status: 200, contentType: 'image/png', body: imageBody }));
+      await expect(managerPage.getByText(method, { exact: true }).first()).toBeVisible();
+      await managerPage.getByRole('button', { name: 'Ver comprobante' }).click();
+      await expect(managerPage.getByRole('dialog', { name: 'Comprobante de pago' })).toBeVisible();
+      await expect(managerPage.getByRole('img', { name: 'Comprobante de pago' })).toBeVisible();
+      await managerPage.getByRole('button', { name: 'Regresar' }).click();
+    }
+    await Promise.all(managerPages.map(managerPage => managerPage.close()));
+  }
+});
 
 test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 500', async ({ page, browser, request }) => {
   test.setTimeout(180_000);
@@ -204,6 +302,9 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
   expect(revenuesByDriver.map((row: any) => row.ingresosPedidos).filter((amount: number) => amount > 0)
     .sort((a: number, b: number) => a - b)).toEqual([200, 300]);
   expect(revenuesByDriver.reduce((sum: number, row: any) => sum + row.entregasParciales, 0)).toBe(2);
+  expect(revenuesByDriver.reduce((sum: number, row: any) => sum + row.cobrosEfectivo, 0)).toBe(2);
+  expect(revenuesByDriver.reduce((sum: number, row: any) => sum + row.ingresosEfectivo, 0)).toBe(500);
+  expect(revenuesByDriver.reduce((sum: number, row: any) => sum + row.ingresosYape + row.ingresosPlin, 0)).toBe(0);
 
   for (let index = 0; index < seed.users.drivers.length; index += 1) {
     const vehicle = seed.users.drivers[index].vehiculoId;
@@ -264,7 +365,7 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
   await supervisorPage.setViewportSize({ width: 390, height: 844 });
   await login(supervisorPage, seed.users.supervisor.email);
   await expectNoHorizontalPageOverflow(supervisorPage);
-  await expect(supervisorPage.getByText('Bandeja de Despacho y Supervisión')).toBeVisible();
+  await expect(supervisorPage.getByRole('heading', { name: /Bandeja de Despacho y Supervisión/ })).toBeVisible();
   await expect(supervisorPage.getByText(/Reparto compartido · 2 motos/)).toBeVisible();
   await expect(supervisorPage.getByText('Moto E2E 1', { exact: false }).first()).toBeVisible();
   await expect(supervisorPage.getByText('Moto E2E 2', { exact: false }).first()).toBeVisible();
@@ -292,6 +393,112 @@ test('administrador y supervisor crean pedidos rápidos con asignación automát
     });
     expect([404, 405]).toContain(manualAssign.status());
   }
+});
+
+test('catálogo cliente no expone cantidades y reservaciones futuras quedan fuera de despacho con permisos por rol', async ({ page, browser, request }) => {
+  const client = seed.users.clients[0];
+  const clientToken = await signIn(request, client.email);
+  const catalog = await apiGet(request, '/productos', clientToken);
+  expect(catalog.length).toBeGreaterThan(0);
+  expect(catalog[0].stockDisponible).toBeUndefined();
+  expect(typeof catalog[0].disponible).toBe('boolean');
+  const productDetail = await apiGet(request, `/productos/${seed.product.id}`, clientToken);
+  expect(productDetail.stockDisponible).toBeUndefined();
+  const adminTokenForStock = await signIn(request, seed.users.admin.email);
+  const authorizedCatalog = await apiGet(request, '/productos/admin', adminTokenForStock);
+  expect(typeof authorizedCatalog.find((item: any) => item.id === seed.product.id).stockDisponible).toBe('number');
+
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date());
+  const tomorrow = new Date(`${today}T12:00:00-05:00`); tomorrow.setDate(tomorrow.getDate() + 1);
+  const futureDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(tomorrow);
+  const data = (idempotencyKey: string, quantity = 1, date = futureDate) => ({
+    idempotencyKey, fechaEntrega: date, horaEntrega: '12:30', productos: [{ productoId: seed.product.id, cantidad: quantity }],
+  });
+  const ownCreate = await request.post(`${apiOrigin}/reservaciones-pedido`, {
+    headers: { authorization: `Bearer ${clientToken}` }, data: data('e2e-reserva-client-1'),
+  });
+  expect(ownCreate.status(), await ownCreate.text()).toBe(201);
+  const own = await ownCreate.json();
+  expect(own.estado).toBe('PROGRAMADA'); expect(own.fechaEntrega).toBe(futureDate); expect(own.horaEntrega).toBe('12:30');
+  expect(own.productos[0].cantidad).toBe(1);
+  const retried = await request.post(`${apiOrigin}/reservaciones-pedido`, { headers: { authorization: `Bearer ${clientToken}` }, data: data('e2e-reserva-client-1', 7) });
+  expect(retried.status()).toBe(201); expect((await retried.json()).id).toBe(own.id);
+  expect((await apiGet(request, '/reservaciones-pedido/mias', clientToken)).some((item: any) => item.id === own.id)).toBeTruthy();
+  const forbidden = await request.get(`${apiOrigin}/reservaciones-pedido`, { headers: { authorization: `Bearer ${clientToken}` } });
+  expect(forbidden.status()).toBe(403);
+  const forbiddenCreate = await request.post(`${apiOrigin}/reservaciones-pedido/cliente/${seed.users.clients[1].clienteId}`, {
+    headers: { authorization: `Bearer ${clientToken}` }, data: data('e2e-reserva-forbidden', 1),
+  });
+  expect(forbiddenCreate.status()).toBe(403);
+
+  const invalid = await request.post(`${apiOrigin}/reservaciones-pedido`, { headers: { authorization: `Bearer ${clientToken}` }, data: data('e2e-reserva-invalid', 0) });
+  expect(invalid.status()).toBe(400);
+  const excessive = await request.post(`${apiOrigin}/reservaciones-pedido`, { headers: { authorization: `Bearer ${clientToken}` }, data: data('e2e-reserva-excessive', 999999) });
+  expect(excessive.status(), await excessive.text()).toBe(201);
+  expect((await excessive.json()).estado).toBe('PROGRAMADA'); // No stock is reserved until its preparation window.
+  const past = await request.post(`${apiOrigin}/reservaciones-pedido`, { headers: { authorization: `Bearer ${clientToken}` }, data: data('e2e-reserva-past', 1, '2020-01-01') });
+  expect(past.status()).toBe(400);
+  const invalidOrderQuantity = await request.post(`${apiOrigin}/pedidos`, { headers: { authorization: `Bearer ${clientToken}` }, data: { direccionEntrega: 'Prueba', metodoPago: 'EFECTIVO', productos: [{ productoId: seed.product.id, cantidad: 0 }] } });
+  expect(invalidOrderQuantity.status()).toBe(400);
+  const overstockOrder = await request.post(`${apiOrigin}/pedidos`, { headers: { authorization: `Bearer ${clientToken}` }, data: { direccionEntrega: 'Prueba', metodoPago: 'EFECTIVO', productos: [{ productoId: seed.product.id, cantidad: 999999 }] } });
+  expect(overstockOrder.status()).toBe(400);
+  expect((await overstockOrder.text()).toLowerCase()).toContain('no hay disponibilidad para la cantidad solicitada');
+
+  for (const user of [seed.users.admin, seed.users.supervisor]) {
+    const token = await signIn(request, user.email);
+    const created = await request.post(`${apiOrigin}/reservaciones-pedido/cliente/${client.clienteId}`, {
+      headers: { authorization: `Bearer ${token}` }, data: data(`e2e-reserva-${user.email}`, 2),
+    });
+    expect(created.status(), await created.text()).toBe(201);
+    const saved = await created.json();
+    expect(saved.clienteId).toBe(client.clienteId); expect(saved.fechaEntrega).toBe(futureDate); expect(saved.horaEntrega).toBe('12:30');
+    expect(saved.productos[0].cantidad).toBe(2); expect(saved.estado).toBe('PROGRAMADA');
+    expect((await apiGet(request, '/reservaciones-pedido', token)).some((item: any) => item.id === saved.id)).toBeTruthy();
+  }
+  const foreignReservation = await request.post(`${apiOrigin}/reservaciones-pedido/cliente/${seed.users.clients[1].clienteId}`, {
+    headers: { authorization: `Bearer ${adminTokenForStock}` }, data: data('e2e-reserva-foreign', 1),
+  });
+  expect(foreignReservation.status()).toBe(201);
+  expect((await apiGet(request, '/reservaciones-pedido/mias', clientToken)).some((item: any) => item.clienteId === seed.users.clients[1].clienteId)).toBeFalsy();
+  expect(await firestoreCollection(request, 'pedidos')).toHaveLength(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, client.email);
+  const card = page.locator('article').filter({ hasText: 'Bolsa E2E 5 kg' }).first();
+  await expect(card.getByText('Disponible', { exact: true })).toBeVisible();
+  await expect(card).not.toContainText(/Disponible:\s*\d/);
+  await card.getByRole('spinbutton', { name: 'Cantidad solicitada' }).fill('3');
+  await page.locator('app-reservacion-pedido button').first().click();
+  await expect(page.getByRole('heading', { name: 'Reservaciones registradas' })).toBeVisible();
+  const dateInput = page.locator('input[name="fechaReservacion"]');
+  const timeInput = page.locator('input[name="horaReservacion"]');
+  await expect(dateInput).toHaveAttribute('min', today);
+  await dateInput.fill(today);
+  await expect(timeInput).toHaveAttribute('min', /^\d{2}:\d{2}$/);
+  await dateInput.fill(futureDate);
+  await page.locator('input[name="horaReservacion"]').fill('12:30');
+  await page.getByLabel('Incluir Bolsa E2E 5 kg').check();
+  await page.getByRole('spinbutton', { name: 'Cantidad', exact: true }).last().fill('3');
+  const scheduled = page.waitForResponse(r => r.url().includes('/api/reservaciones-pedido') && r.request().method() === 'POST');
+  await page.locator('app-reservacion-pedido button').nth(1).click();
+  expect((await scheduled).ok()).toBeTruthy();
+  await expect(page.getByText('PROGRAMADA').first()).toBeVisible();
+
+  for (const user of [seed.users.admin, seed.users.supervisor]) {
+    const rolePage = await browser.newPage();
+    await login(rolePage, user.email);
+  await rolePage.locator('app-reservacion-pedido button').first().click();
+    await rolePage.locator('select[name="clienteReservacion"]').selectOption(client.clienteId);
+    await rolePage.locator('input[name="fechaReservacion"]').fill(futureDate);
+    await rolePage.locator('input[name="horaReservacion"]').fill('12:30');
+    await rolePage.getByLabel('Incluir Bolsa E2E 5 kg').check();
+    const managedCreate = rolePage.waitForResponse(r => r.url().includes(`/api/reservaciones-pedido/cliente/${client.clienteId}`) && r.request().method() === 'POST');
+    await rolePage.locator('app-reservacion-pedido button').nth(1).click();
+    expect((await managedCreate).status()).toBe(201);
+    await expect(rolePage.getByText('PROGRAMADA').first()).toBeVisible();
+    await rolePage.close();
+  }
+  expect(await firestoreCollection(request, 'pedidos')).toHaveLength(0);
 });
 
 test('confirmar un pedido individual libera la referencia activa y permite asignar el siguiente al mismo repartidor', async ({ request }) => {
@@ -721,7 +928,7 @@ for (const [tipoCancelacion, motivoCancelacion] of [
   await otherPage.getByRole('button', { name: 'Marcar llegada' }).click();
   await otherPage.getByRole('button', { name: 'Reportar incidencia' }).click();
   await otherPage.getByLabel('Tipo de incidencia').selectOption({ label: tipoCancelacion });
-  await expect(otherPage.getByText(/cancelará el pedido completo/i)).toBeVisible();
+  await expect(otherPage.getByText(/Se cancelará el pedido completo/i)).toBeVisible();
   await otherPage.getByPlaceholder(/Describe brevemente/).fill(motivoCancelacion);
   await otherPage.getByRole('button', { name: 'Enviar reporte' }).click();
 
@@ -1310,5 +1517,239 @@ test('offline confirmation fails clearly; legacy confirmation and incident draft
   const kardex = await apiGet(request, `/inventario/producto/${seed.product.id}/kardex`, adminToken);
   for (const parte of [primera, segunda]) {
     expect(kardex.filter((m: any) => m.entregaId === parte.id && m.tipoMovimiento === 'SALIDA')).toHaveLength(1);
+  }
+});
+
+
+test('reservaciones se activan al llegar la ventana, planifican una o varias motos y son idempotentes', async ({ request }) => {
+  const client = seed.users.clients[0];
+  const clientToken = await signIn(request, client.email);
+  const adminToken = await signIn(request, seed.users.admin.email);
+  const futureDate = (() => {
+    const now = new Date();
+    const local = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+    const tomorrow = new Date(`${local}T12:00:00-05:00`); tomorrow.setDate(tomorrow.getDate() + 1);
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).format(tomorrow);
+  })();
+  const beforeWindow = new Date(`${futureDate}T11:00:00-05:00`).toISOString();
+  const inWindow = new Date(`${futureDate}T11:40:00-05:00`).toISOString();
+  const createReservation = async (key: string, productId: string, quantity: number) => {
+    const response = await request.post(`${apiOrigin}/reservaciones-pedido`, {
+      headers: { authorization: `Bearer ${clientToken}` },
+      data: { idempotencyKey: key, fechaEntrega: futureDate, horaEntrega: '12:30', metodoPago: 'EFECTIVO', productos: [{ productoId: productId, cantidad: quantity }] },
+    });
+    expect(response.status(), await response.text()).toBe(201);
+    return response.json();
+  };
+  const activate = async (id: string, at: string) => request.post(`${apiOrigin}/reservaciones-pedido/test/activar?id=${encodeURIComponent(id)}&ahora=${encodeURIComponent(at)}`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  const inventoryReservations = () => firestoreCollection(request, 'reservasStock');
+
+  // A reservation is only a schedule before the preparation margin; it has no order/reservation movement.
+  const ordersBeforeSchedule = await firestoreCollection(request, 'pedidos');
+  const stockReservationsBefore = await inventoryReservations();
+  const kardexBeforeSchedule = await firestoreCollection(request, 'kardex');
+  const vehicleMovesBeforeSchedule = await firestoreCollection(request, 'movimientosInventarioVehiculos');
+  const scheduledOnly = await createReservation('activation-before-window', seed.product.id, 1);
+  expect(scheduledOnly.estado).toBe('PROGRAMADA');
+  expect(await firestoreCollection(request, 'pedidos')).toHaveLength(ordersBeforeSchedule.length);
+  expect(await inventoryReservations()).toHaveLength(stockReservationsBefore.length);
+  expect(await firestoreCollection(request, 'kardex')).toHaveLength(kardexBeforeSchedule.length);
+  expect(await firestoreCollection(request, 'movimientosInventarioVehiculos')).toHaveLength(vehicleMovesBeforeSchedule.length);
+  const forbiddenActivation = await request.post(`${apiOrigin}/reservaciones-pedido/test/activar?id=${encodeURIComponent(scheduledOnly.id)}&ahora=${encodeURIComponent(inWindow)}`, {
+    headers: { authorization: `Bearer ${clientToken}` },
+  });
+  expect(forbiddenActivation.status()).toBe(403);
+  const before = await activate(scheduledOnly.id, beforeWindow);
+  expect(before.status(), await before.text()).toBe(200);
+  expect((await apiGet(request, '/reservaciones-pedido/mias', clientToken)).find((x: any) => x.id === scheduledOnly.id).estado).toBe('PROGRAMADA');
+  expect(await inventoryReservations()).toHaveLength(stockReservationsBefore.length);
+  const canceled = await request.patch(`${apiOrigin}/reservaciones-pedido/${scheduledOnly.id}/cancelar`, { headers: { authorization: `Bearer ${clientToken}` }, data: {} });
+  expect(canceled.status(), await canceled.text()).toBe(200);
+  expect((await canceled.json()).estado).toBe('CANCELADA');
+  expect(await firestoreCollection(request, 'pedidos')).toHaveLength(0);
+
+  // A single vehicle can fulfil a smaller reservation; cancel through the ordinary order flow and release its reserve.
+  const oneVehicle = await createReservation('activation-one-vehicle', seed.cashSplitProduct.id, 3);
+  const singleActivation = await activate(oneVehicle.id, inWindow);
+  expect(singleActivation.status(), await singleActivation.text()).toBe(200);
+  const single = (await apiGet(request, '/reservaciones-pedido', adminToken)).find((x: any) => x.id === oneVehicle.id);
+  expect(single.estado).toBe('ACTIVADA'); expect(single.numeroPedido).toMatch(/^PED-/);
+  const singleOrder = await apiGet(request, `/pedidos/${single.pedidoId}`, adminToken);
+  expect(singleOrder.repartidorId).toBeTruthy();
+  expect(singleOrder.modalidadReparto).not.toBe('MULTIPLE');
+  const singleVehicleId = seed.users.drivers.find((driver: any) => driver.repartidorId === singleOrder.repartidorId).vehiculoId;
+  const singleVehicleStock = await apiGet(request, `/vehiculos/${singleVehicleId}/stock`, adminToken);
+  expect(singleVehicleStock.find((item: any) => item.productoId === seed.cashSplitProduct.id).reservado).toBe(3);
+  const canceledAfterActivation = await request.patch(`${apiOrigin}/reservaciones-pedido/${oneVehicle.id}/cancelar`, { headers: { authorization: `Bearer ${clientToken}` }, data: {} });
+  expect(canceledAfterActivation.status(), await canceledAfterActivation.text()).toBe(200);
+  expect((await canceledAfterActivation.json()).estado).toBe('CANCELADA');
+  const canceledOrder = await apiGet(request, `/pedidos/${single.pedidoId}`, adminToken);
+  expect(canceledOrder.estado).toBe('CANCELADO');
+  const releasedSingleStock = await apiGet(request, `/vehiculos/${singleVehicleId}/stock`, adminToken);
+  expect(releasedSingleStock.find((item: any) => item.productoId === seed.cashSplitProduct.id).reservado).toBe(0);
+  const singleReleaseMoves = (await firestoreCollection(request, 'kardex')).filter((move: any) =>
+    move.fields?.pedidoId?.stringValue === single.pedidoId && move.fields?.tipoMovimiento?.stringValue === 'LIBERACION_RESERVA');
+  expect(singleReleaseMoves).toHaveLength(1);
+
+  // 20 + 30 units are distributed into one commercial order with two deliveries.
+  const splitReservation = await createReservation('activation-split-20-30', seed.product.id, 50);
+  const concurrent = await Promise.all([activate(splitReservation.id, inWindow), activate(splitReservation.id, inWindow)]);
+  for (const response of concurrent) expect(response.status(), await response.text()).toBe(200);
+  const split = (await apiGet(request, '/reservaciones-pedido', adminToken)).find((x: any) => x.id === splitReservation.id);
+  expect(split.estado, JSON.stringify(split)).toBe('ACTIVADA'); expect(split.numeroPedido).toMatch(/^PED-/);
+  const splitOrder = await apiGet(request, `/pedidos/${split.pedidoId}`, adminToken);
+  expect(new Date(splitOrder.entregaProgramadaEn).toISOString()).toBe(new Date(`${futureDate}T12:30:00-05:00`).toISOString());
+  expect(splitOrder.modalidadReparto).toBe('MULTIPLE');
+  expect(splitOrder.entregasParciales).toHaveLength(2);
+  expect(splitOrder.entregasParciales.map((d: any) => d.productos[0].cantidadAsignada).sort((a: number, b: number) => a - b)).toEqual([20, 30]);
+  expect((await apiGet(request, '/pedidos', adminToken)).filter((p: any) => p.id === split.pedidoId)).toHaveLength(1);
+  const splitReservationMoves = (await firestoreCollection(request, 'kardex')).filter((move: any) =>
+    move.fields?.pedidoId?.stringValue === split.pedidoId && move.fields?.tipoMovimiento?.stringValue === 'RESERVA');
+  expect(splitReservationMoves).toHaveLength(2);
+  expect(new Set(splitReservationMoves.map((move: any) => move.fields?.entregaId?.stringValue)).size).toBe(2);
+  for (let index = 0; index < seed.users.drivers.length; index++) {
+    const driver = seed.users.drivers[index];
+    const token = await signIn(request, driver.email);
+    const ownOrders = await apiGet(request, '/pedidos/mis-entregas', token);
+    const ownOrder = ownOrders.find((item: any) => item.id === split.pedidoId);
+    expect(ownOrder, `La entrega del pedido ${split.numeroPedido} no aparece para ${driver.email}`).toBeTruthy();
+    const ownPart = ownOrder.entregasParciales.find((part: any) => part.repartidorId === driver.repartidorId);
+    expect(ownPart).toBeTruthy();
+    expect(ownPart.productos[0].cantidadAsignada).toBe(seed.vehicleQuantities[index]);
+    const ownStock = await apiGet(request, `/vehiculos/${driver.vehiculoId}/stock`, adminToken);
+    expect(ownStock.find((item: any) => item.productoId === seed.product.id).reservado).toBe(seed.vehicleQuantities[index]);
+  }
+
+  // Insufficient combined vehicle stock never creates a partial order or leaves a partial reserve.
+  const shortProductResponse = await request.post(`${apiOrigin}/productos`, { headers: { authorization: `Bearer ${adminToken}` }, data: {
+    nombre: 'Producto insuficiente reservaci?n E2E', descripcion: 'Ficticio', categoria: 'HIELO', precioUnitario: 1,
+    unidadMedida: 'unidad', pesoUnitarioKg: 0.25, stockInicial: 45,
+  } });
+  expect(shortProductResponse.status(), await shortProductResponse.text()).toBe(201);
+  const shortProduct = await shortProductResponse.json();
+  for (let i = 0; i < 2; i++) {
+    const loaded = await request.post(`${apiOrigin}/vehiculos/${seed.users.drivers[i].vehiculoId}/stock/carga`, {
+      headers: { authorization: `Bearer ${adminToken}` }, data: {
+        operacionId: `reservation-short-${i}-${shortProduct.id}`, productos: [{ productoId: shortProduct.id, cantidad: i === 0 ? 20 : 25 }], motivo: 'Fixture de stock insuficiente',
+      },
+    });
+    expect([200, 201], await loaded.text()).toContain(loaded.status());
+  }
+  const insufficient = await createReservation('activation-insufficient-45-50', shortProduct.id, 50);
+  const kardexBeforeInsufficientActivation = await firestoreCollection(request, 'kardex');
+  const noStockActivation = await activate(insufficient.id, inWindow);
+  expect(noStockActivation.status(), await noStockActivation.text()).toBe(200);
+  expect(await firestoreCollection(request, 'kardex')).toHaveLength(kardexBeforeInsufficientActivation.length);
+  const pending = (await apiGet(request, '/reservaciones-pedido', adminToken)).find((x: any) => x.id === insufficient.id);
+  expect(pending.estado).toBe('PENDIENTE_STOCK');
+  expect(pending.codigoMotivoPendiente).toBe('STOCK_COMBINADO_INSUFICIENTE');
+  expect(pending.motivoPendiente).toContain('stock combinado');
+  expect(pending.pedidoId).toBeFalsy();
+  expect((await firestoreCollection(request, 'pedidos')).some((p: any) => p.clienteId === client.clienteId && p.id === pending.pedidoId)).toBeFalsy();
+  for (const driver of seed.users.drivers) {
+    const stock = await apiGet(request, `/vehiculos/${driver.vehiculoId}/stock`, adminToken);
+    expect(stock.find((item: any) => item.productoId === shortProduct.id).reservado).toBe(0);
+  }
+});
+
+test('el scheduler activa reservaciones automáticamente al entrar en la ventana de preparación', async ({ request }) => {
+  const client = seed.users.clients[0];
+  const clientToken = await signIn(request, client.email);
+  const adminToken = await signIn(request, seed.users.admin.email);
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const deliveryDay = new Date(`${today}T12:00:00-05:00`);
+  deliveryDay.setDate(deliveryDay.getDate() + 1);
+  const deliveryDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).format(deliveryDay);
+  const at = (time: string) => new Date(`${deliveryDate}T${time}:00-05:00`).toISOString();
+  const setClock = async (instant: string) => {
+    const response = await request.put(`${apiOrigin}/reservaciones-pedido/test/reloj?ahora=${encodeURIComponent(instant)}`, {
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(response.status(), await response.text()).toBe(200);
+  };
+  const create = async (key: string, productId: string, quantity: number) => {
+    const response = await request.post(`${apiOrigin}/reservaciones-pedido`, {
+      headers: { authorization: `Bearer ${clientToken}` },
+      data: { idempotencyKey: key, fechaEntrega: deliveryDate, horaEntrega: '15:00', metodoPago: 'EFECTIVO', productos: [{ productoId: productId, cantidad: quantity }] },
+    });
+    expect(response.status(), await response.text()).toBe(201);
+    return response.json();
+  };
+  const list = async () => apiGet(request, '/reservaciones-pedido', adminToken);
+  const waitForState = async (id: string, state: string) => expect.poll(async () => (await list()).find((item: any) => item.id === id)?.estado,
+    { timeout: 15_000, message: `scheduler should move reservation ${id} to ${state}` }).toBe(state);
+  const originalClock = new Date().toISOString();
+  try {
+    // Both cases are created while the clock is still before their 14:00 preparation window.
+    const split = await create('scheduler-auto-split-20-30', seed.product.id, 50);
+    const admin = adminToken;
+    const shortProductResponse = await request.post(`${apiOrigin}/productos`, { headers: { authorization: `Bearer ${admin}` }, data: {
+      nombre: 'Producto scheduler stock insuficiente', descripcion: 'Ficticio', categoria: 'HIELO', precioUnitario: 1,
+      unidadMedida: 'unidad', pesoUnitarioKg: 0.25, stockInicial: 45,
+    } });
+    expect(shortProductResponse.status(), await shortProductResponse.text()).toBe(201);
+    const shortProduct = await shortProductResponse.json();
+    for (let i = 0; i < 2; i++) {
+      const loaded = await request.post(`${apiOrigin}/vehiculos/${seed.users.drivers[i].vehiculoId}/stock/carga`, {
+        headers: { authorization: `Bearer ${admin}` }, data: {
+          operacionId: `scheduler-short-${i}-${shortProduct.id}`, productos: [{ productoId: shortProduct.id, cantidad: i === 0 ? 20 : 25 }], motivo: 'Prueba scheduler sin stock suficiente',
+        },
+      });
+      expect([200, 201], await loaded.text()).toContain(loaded.status());
+    }
+    const insufficient = await create('scheduler-auto-insufficient', shortProduct.id, 50);
+    const orderCountBefore = (await firestoreCollection(request, 'pedidos')).length;
+    const reservesBefore = (await firestoreCollection(request, 'reservasStock')).length;
+    const kardexBefore = (await firestoreCollection(request, 'kardex')).length;
+
+    await setClock(at('13:59'));
+    const before = await list();
+    expect(before.find((item: any) => item.id === split.id).estado).toBe('PROGRAMADA');
+    expect(before.find((item: any) => item.id === insufficient.id).estado).toBe('PROGRAMADA');
+    expect(await firestoreCollection(request, 'pedidos')).toHaveLength(orderCountBefore);
+    expect(await firestoreCollection(request, 'reservasStock')).toHaveLength(reservesBefore);
+    expect(await firestoreCollection(request, 'kardex')).toHaveLength(kardexBefore);
+
+    // 15:00 delivery minus the configured 60-minute margin: the real @Scheduled job sees 14:00.
+    await setClock(at('14:00'));
+    await waitForState(split.id, 'ACTIVADA');
+    await waitForState(insufficient.id, 'PENDIENTE_STOCK');
+    const all = await list();
+    const active = all.find((item: any) => item.id === split.id);
+    expect(active.estado).toBe('ACTIVADA');
+    expect(active.pedidoId).toBeTruthy();
+    expect(active.numeroPedido).toMatch(/^PED-/);
+    const order = await apiGet(request, `/pedidos/${active.pedidoId}`, adminToken);
+    expect(order.modalidadReparto).toBe('MULTIPLE');
+    expect(order.entregasParciales).toHaveLength(2);
+    expect(order.entregasParciales.map((part: any) => part.productos[0].cantidadAsignada).sort((a: number, b: number) => a - b)).toEqual([20, 30]);
+    const reserveMoves = (await firestoreCollection(request, 'kardex')).filter((move: any) =>
+      move.fields?.pedidoId?.stringValue === active.pedidoId && move.fields?.tipoMovimiento?.stringValue === 'RESERVA');
+    expect(reserveMoves).toHaveLength(2);
+    for (const driver of seed.users.drivers) {
+      const ownStock = await apiGet(request, `/vehiculos/${driver.vehiculoId}/stock`, adminToken);
+      const expected = seed.vehicleQuantities[seed.users.drivers.indexOf(driver)];
+      expect(ownStock.find((item: any) => item.productoId === seed.product.id).reservado).toBe(expected);
+    }
+    const pending = all.find((item: any) => item.id === insufficient.id);
+    expect(pending.codigoMotivoPendiente).toBe('STOCK_COMBINADO_INSUFICIENTE');
+    expect(pending.motivoPendiente).toContain('stock combinado');
+    expect(pending.pedidoId).toBeFalsy();
+    for (const driver of seed.users.drivers) {
+      const ownStock = await apiGet(request, `/vehiculos/${driver.vehiculoId}/stock`, adminToken);
+      expect(ownStock.find((item: any) => item.productoId === shortProduct.id).reservado).toBe(0);
+    }
+    // Observe an additional real scheduler tick before checking idempotency again.
+    const ticksAtActivation = (await apiGet(request, '/reservaciones-pedido/test/scheduler', adminToken)).ejecuciones;
+    await expect.poll(async () => (await apiGet(request, '/reservaciones-pedido/test/scheduler', adminToken)).ejecuciones,
+      { timeout: 5_000, message: 'the scheduled job should run again with the same reservations' }).toBeGreaterThan(ticksAtActivation);
+    await waitForState(split.id, 'ACTIVADA');
+    await waitForState(insufficient.id, 'PENDIENTE_STOCK');
+    expect((await apiGet(request, '/pedidos', adminToken)).filter((item: any) => item.id === active.pedidoId)).toHaveLength(1);
+    expect((await firestoreCollection(request, 'kardex')).filter((move: any) => move.fields?.pedidoId?.stringValue === active.pedidoId && move.fields?.tipoMovimiento?.stringValue === 'RESERVA')).toHaveLength(2);
+  } finally {
+    await setClock(originalClock);
   }
 });

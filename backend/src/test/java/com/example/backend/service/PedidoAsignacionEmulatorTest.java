@@ -150,9 +150,12 @@ class PedidoAsignacionEmulatorTest {
         when(clientes.findById("cliente-integracion")).thenReturn(Mono.empty());
         FirebaseProperties firebaseProperties = mock(FirebaseProperties.class);
         when(firebaseProperties.getStorageBucket()).thenReturn("emulator-bucket");
+        InventarioService inventarioPlanta = mock(InventarioService.class);
+        when(inventarioPlanta.obtenerPorProductoId(productId)).thenReturn(Mono.just(
+                new com.example.backend.dto.InventarioDTO.Response("planta-1", productId, 100, 0, 0, null)));
 
         PedidoService service = new PedidoService(pedidos, detalles, productos, repartidores, repartidorService,
-                clientes, mock(InventarioService.class), notificaciones, configuracion,
+                clientes, inventarioPlanta, notificaciones, configuracion,
                 mock(IncidenciaService.class), vehiculos, inventarioVehiculo, mock(Storage.class),
                 firebaseProperties, new EntityMapper());
         ReflectionTestUtils.setField(service, "osrmService", osrm);

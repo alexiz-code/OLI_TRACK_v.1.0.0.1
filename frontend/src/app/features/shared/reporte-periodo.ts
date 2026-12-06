@@ -3,6 +3,8 @@ export type AgrupacionIngresos = 'DIA' | 'SEMANA' | 'MES';
 export function agruparIngresos<T extends {
   fecha: string; repartidorId: string; pedidosEntregados: number; ingresosPedidos: number;
   ventasLibres: number; ingresosVentasLibres: number; ingresosTotales: number; entregasParciales: number;
+  cobrosEfectivo: number; ingresosEfectivo: number; cobrosYape: number; ingresosYape: number;
+  cobrosPlin: number; ingresosPlin: number; cobrosOtros: number; ingresosOtros: number;
 }>(filas: T[], agrupacion: AgrupacionIngresos) {
   const resultado = new Map<string, any>();
   for (const fila of filas) {
@@ -11,7 +13,9 @@ export function agruparIngresos<T extends {
     const acumulado = resultado.get(clave) ?? {
       ...fila, fecha: periodo, fechaOrden: periodo, repartidorId: fila.repartidorId,
       pedidosEntregados: 0, ingresosPedidos: 0, ventasLibres: 0, ingresosVentasLibres: 0,
-      ingresosTotales: 0, entregasParciales: 0
+      ingresosTotales: 0, entregasParciales: 0,
+      cobrosEfectivo: 0, ingresosEfectivo: 0, cobrosYape: 0, ingresosYape: 0,
+      cobrosPlin: 0, ingresosPlin: 0, cobrosOtros: 0, ingresosOtros: 0
     };
     acumulado.pedidosEntregados += fila.pedidosEntregados ?? 0;
     acumulado.ingresosPedidos += fila.ingresosPedidos ?? 0;
@@ -19,6 +23,14 @@ export function agruparIngresos<T extends {
     acumulado.ingresosVentasLibres += fila.ingresosVentasLibres ?? 0;
     acumulado.ingresosTotales += fila.ingresosTotales ?? 0;
     acumulado.entregasParciales += fila.entregasParciales ?? 0;
+    acumulado.cobrosEfectivo += fila.cobrosEfectivo ?? 0;
+    acumulado.ingresosEfectivo += fila.ingresosEfectivo ?? 0;
+    acumulado.cobrosYape += fila.cobrosYape ?? 0;
+    acumulado.ingresosYape += fila.ingresosYape ?? 0;
+    acumulado.cobrosPlin += fila.cobrosPlin ?? 0;
+    acumulado.ingresosPlin += fila.ingresosPlin ?? 0;
+    acumulado.cobrosOtros += fila.cobrosOtros ?? 0;
+    acumulado.ingresosOtros += fila.ingresosOtros ?? 0;
     resultado.set(clave, acumulado);
   }
   return [...resultado.values()].sort((a, b) => b.fecha.localeCompare(a.fecha) || a.repartidorId.localeCompare(b.repartidorId));

@@ -85,6 +85,8 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
   }
 
   readonly guardandoEstado = signal(false);
+  readonly errorConfirmacionPedidoId = signal('');
+  readonly errorConfirmacionEntrega = signal('');
 
 
   readonly miRepartidorComoLista =
@@ -134,6 +136,11 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
   readonly cargandoFotoNegocioId = signal<string | null>(null);
   private fotoNegocioObjectUrl: string | null = null;
   private stockRefreshTimer?: ReturnType<typeof setInterval>;
+  private notificationsRefreshTimer?: ReturnType<typeof setInterval>;
+  readonly sonidoNotificacionesActivo = signal(false);
+  private notificacionesInicializadas = false;
+  private notificacionesVistas = new Set<string>();
+  private contextoAudio?: AudioContext;
 
   readonly tiposIncidencia: {
     value: TipoIncidencia;
@@ -194,6 +201,9 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
       return;
     }
 
+    await this.actualizarNotificaciones(false);
+    this.notificationsRefreshTimer = setInterval(() => void this.actualizarNotificaciones(true), 7000);
+
     this.cargandoEntregas.set(true);
     this.errorEntregas.set('');
     try {
@@ -211,8 +221,7 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     void this.sincronizarBorradores();
     this.stockRefreshTimer = setInterval(() => {
       this.service.reloadMisEntregas().catch(() => undefined);
-      const id = this.vehiculoAsignado()?.id;
-      if (id) this.service.stockVehiculo(id).then(stock => this.stockVehiculo.set(stock)).catch(() => undefined);
+      void this.cargarDatosComerciales();
     }, 20000);
     await this.actualizarMiPosicion(false);
   }
@@ -227,11 +236,12 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     let vehiculo: any | null = null;
 
     try {
+      await this.service.reloadRepartidorProfile();
       const perfil = this.service.repartidorProfile();
       const vehiculos = await this.service.listarVehiculos();
-      vehiculo = vehiculos.find(item => item.id === perfil?.vehiculoId)
-        ?? vehiculos.find(item => !perfil?.vehiculoId && item.repartidorId === perfil?.id)
-        ?? vehiculos.find(item => !perfil?.vehiculoId && perfil?.placaVehiculo
+      vehiculo = vehiculos.find(item => item.repartidorId === perfil?.id)
+        ?? vehiculos.find(item => item.id === perfil?.vehiculoId)
+        ?? vehiculos.find(item => perfil?.placaVehiculo
           && String(item.placa ?? '').trim().toLowerCase() === String(perfil.placaVehiculo).trim().toLowerCase())
         ?? null;
       this.vehiculoAsignado.set(vehiculo);
@@ -322,7 +332,59 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     if (typeof window !== 'undefined') window.removeEventListener('online', this.alReconectar);
     if (this.stockRefreshTimer) clearInterval(this.stockRefreshTimer);
+    if (this.notificationsRefreshTimer) clearInterval(this.notificationsRefreshTimer);
+    void this.contextoAudio?.close();
     this.limpiarFotoNegocioVisible();
+  }
+
+  async activarSonidoNotificaciones(): Promise<void> {
+    try {
+      this.contextoAudio ??= new AudioContext();
+      await this.contextoAudio.resume();
+      this.sonidoNotificacionesActivo.set(this.contextoAudio.state === 'running');
+    } catch {
+      this.sonidoNotificacionesActivo.set(false);
+    }
+  }
+
+  async actualizarNotificaciones(sonar: boolean): Promise<void> {
+    try {
+      await this.service.reloadMisNotificaciones();
+      const actual = this.service.notificaciones();
+      if (!this.notificacionesInicializadas) {
+        this.notificacionesVistas = new Set(actual.map(item => item.id));
+        this.notificacionesInicializadas = true;
+        return;
+      }
+      const nuevas = actual.filter(item => !this.notificacionesVistas.has(item.id));
+      actual.forEach(item => this.notificacionesVistas.add(item.id));
+      if (sonar && this.sonidoNotificacionesActivo()
+          && nuevas.some(item => item.tipo === 'ASIGNACION_PEDIDO')) this.reproducirAviso();
+    } catch (error) {
+      console.warn('No se pudieron actualizar las notificaciones del repartidor.', error);
+    }
+  }
+
+  private reproducirAviso(): void {
+    const audio = this.contextoAudio;
+    if (!audio || audio.state !== 'running') return;
+    const oscilador = audio.createOscillator();
+    const volumen = audio.createGain();
+    oscilador.type = 'sine';
+    oscilador.frequency.value = 880;
+    volumen.gain.setValueAtTime(0.0001, audio.currentTime);
+    volumen.gain.exponentialRampToValueAtTime(0.12, audio.currentTime + 0.015);
+    volumen.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.18);
+    oscilador.connect(volumen);
+    volumen.connect(audio.destination);
+    oscilador.start();
+    oscilador.stop(audio.currentTime + 0.19);
+  }
+
+  async abrirAvisoPedido(notificacion: { id: string; pedidoId?: string }): Promise<void> {
+    await this.service.marcarNotificacionLeida(notificacion.id).catch(() => undefined);
+    if (!notificacion.pedidoId) return;
+    document.getElementById(`pedido-${notificacion.pedidoId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
   clienteParaPedido(pedido: Pedido): Cliente | undefined {
@@ -417,10 +479,14 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     estado: 'ENTREGADO' | 'EN_CAMINO'
   ): Promise<void> {
 
+    if (estado === 'ENTREGADO') {
+      this.errorConfirmacionPedidoId.set('');
+      this.errorConfirmacionEntrega.set('');
+    }
     const pedido = this.service.pedidos().find(item => item.id === pedidoId);
     const entrega = pedido && this.entregaParcial(pedido);
     if (estado === 'ENTREGADO' && pedido && typeof navigator !== 'undefined' && !navigator.onLine) {
-      this.guardarConfirmacion(pedido);
+      this.mostrarErrorConfirmacionSinConexion(pedidoId);
       return;
     }
     try {
@@ -432,7 +498,7 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     }
     } catch (error) {
       if (estado === 'ENTREGADO' && pedido && error instanceof HttpErrorResponse && error.status === 0) {
-        this.guardarConfirmacion(pedido);
+        this.mostrarErrorConfirmacionSinConexion(pedidoId);
         return;
       }
       this.service.triggerToast('ERROR', 'No se pudo cambiar la entrega', this.service.mensajeError(error));
@@ -440,6 +506,10 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     }
 
     await this.service.reloadMisEntregas();
+    if (estado === 'ENTREGADO') {
+      this.errorConfirmacionPedidoId.set('');
+      this.errorConfirmacionEntrega.set('');
+    }
 
     if (estado === 'EN_CAMINO') {
       this.service.triggerToast('SUCCESS', 'Entrega reanudada', 'El pedido volvió a estar en camino.');
@@ -626,12 +696,11 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     }
   }
 
-  guardarConfirmacion(pedido: Pedido): void {
-    try {
-      this.borradores.guardar(pedido, this.entregaParcial(pedido), { tipo: 'CONFIRMAR' });
-    } catch (error) {
-      this.service.triggerToast('ERROR', 'No se pudo guardar el borrador', String(error));
-    }
+  private mostrarErrorConfirmacionSinConexion(pedidoId: string): void {
+    this.errorConfirmacionPedidoId.set(pedidoId);
+    this.errorConfirmacionEntrega.set(
+      'No se confirmó la entrega. El backend no la confirmó y no se registró el cobro. Revisa la conexión y vuelve a intentarlo.'
+    );
   }
 
   guardarIncidencia(): void {

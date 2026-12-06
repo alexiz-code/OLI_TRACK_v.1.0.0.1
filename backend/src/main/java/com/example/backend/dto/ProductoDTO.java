@@ -121,6 +121,9 @@ public class ProductoDTO {
          */
         private Integer stockDisponible;
 
+        /** Estado binario permitido para el catálogo público; nunca contiene la cantidad exacta. */
+        private Boolean disponible;
+
         /** Peso por unidad en kg; null significa que administración aún no lo configuró. */
         private BigDecimal pesoUnitarioKg;
     }

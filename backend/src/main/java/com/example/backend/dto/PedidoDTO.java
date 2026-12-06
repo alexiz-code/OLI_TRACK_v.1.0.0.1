@@ -196,6 +196,7 @@ public class PedidoDTO {
         private List<DetallePedidoDTO> productos;
         private Date creadoEn;
         private Date entregadoEn;
+        private Date entregaProgramadaEn;
         private List<HistorialEstadoDTO> historialEstados;
         private boolean entregaAceptada;
         private Date llegadaEn;

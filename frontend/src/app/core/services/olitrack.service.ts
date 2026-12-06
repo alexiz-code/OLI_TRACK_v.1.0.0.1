@@ -17,6 +17,17 @@ import { AuthService } from './auth.service';
 import type { ProductoRequest } from '../models/producto.models';
 export type { ProductoRequest } from '../models/producto.models';
 
+export interface ReservacionPedido {
+  id: string; clienteId: string; fechaEntrega: string; horaEntrega: string; zonaHoraria: string;
+  estado: string; totalReferencial: number; creadoEn: string; metodoPago?: string;
+  pedidoId?: string; numeroPedido?: string; codigoMotivoPendiente?: string; motivoPendiente?: string;
+  productos: Array<{ productoId: string; nombreProducto: string; cantidad: number; precioUnitario: number; subtotal: number }>;
+}
+export interface ReservacionPedidoRequest {
+  idempotencyKey: string; fechaEntrega: string; horaEntrega: string; metodoPago?: string;
+  productos: Array<{ productoId: string; cantidad: number }>;
+}
+
 import {
   Usuario, Rol, RegistroRequest, Cliente, Repartidor, Producto, Inventario, Kardex, Pedido,
   MovimientoRequest,
@@ -390,19 +401,6 @@ export class OlitrackService {
     const existente = this.cart().find(
       item => item.producto.id === producto.id
     );
-    const stockDisponible = producto.stockDisponible ?? 0;
-
-    if ((existente?.cantidad ?? 0) + cantidad > stockDisponible) {
-      this.triggerToast(
-        'WARNING',
-        'Stock insuficiente',
-        stockDisponible > 0
-          ? `Solo hay ${stockDisponible} unidad(es) disponibles de ${producto.nombre}.`
-          : `${producto.nombre} no tiene stock disponible.`
-      );
-      return;
-    }
-
     this.cart.update(prev => {
 
       if (existente) {
@@ -441,19 +439,6 @@ export class OlitrackService {
 
     if (cantidad <= 0) {
       this.removeFromCart(productoId);
-      return;
-    }
-
-    const item = this.cart().find(
-      cartItem => cartItem.producto.id === productoId
-    );
-    const stockDisponible = item?.producto.stockDisponible ?? 0;
-    if (cantidad > stockDisponible) {
-      this.triggerToast(
-        'WARNING',
-        'Stock insuficiente',
-        `Solo hay ${stockDisponible} unidad(es) disponibles.`
-      );
       return;
     }
 
@@ -735,6 +720,19 @@ export class OlitrackService {
           : '/productos'
       )
     );
+  }
+
+  async crearReservacionPedido(request: ReservacionPedidoRequest, clienteId?: string): Promise<ReservacionPedido> {
+    const path = clienteId
+      ? `/reservaciones-pedido/cliente/${encodeURIComponent(clienteId)}`
+      : '/reservaciones-pedido';
+    return this.post<ReservacionPedido>(path, request);
+  }
+  async listarReservacionesPedido(cliente = false): Promise<ReservacionPedido[]> {
+    return this.get<ReservacionPedido[]>(cliente ? '/reservaciones-pedido/mias' : '/reservaciones-pedido');
+  }
+  async cancelarReservacionPedido(id: string): Promise<ReservacionPedido> {
+    return this.patch<ReservacionPedido>(`/reservaciones-pedido/${encodeURIComponent(id)}/cancelar`, {});
   }
 
   async crearProducto(
@@ -1432,22 +1430,8 @@ async reloadClienteProfile(): Promise<void> {
       );
     }
 
-    const productosSinStock = this.cart().filter(item => {
-      const productoActual = this.productos().find(
-        producto => producto.id === item.producto.id
-      ) ?? item.producto;
-      return item.cantidad > (productoActual.stockDisponible ?? 0);
-    });
-    if (productosSinStock.length > 0) {
-      const detalle = productosSinStock
-        .map(item => {
-          const productoActual = this.productos().find(
-            producto => producto.id === item.producto.id
-          ) ?? item.producto;
-          return `${productoActual.nombre}: disponible ${productoActual.stockDisponible ?? 0}, solicitado ${item.cantidad}`;
-        })
-        .join('; ');
-      throw new Error(`No hay stock suficiente para completar el pedido. ${detalle}`);
+    if (this.cart().some(item => !Number.isInteger(item.cantidad) || item.cantidad <= 0)) {
+      throw new Error('La cantidad debe ser un entero mayor que cero.');
     }
 
     const request: PedidoCrearRequest = {

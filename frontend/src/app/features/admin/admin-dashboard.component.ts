@@ -21,13 +21,13 @@ import {  NavbarComponent} from '../../shared/components/navbar/navbar.component
 import {  AyacuchoMapComponent} from '../../shared/components/map/ayacucho-map.component';
 import {  IncidenciasChartsComponent} from '../../shared/components/incidencias-charts.component';
 import { OperacionesPanelComponent } from '../../shared/components/operaciones-panel.component';
-import { PedidoHistorialComponent } from '../../shared/components/pedido-historial.component';
 import { PedidoEvidenciaComponent } from '../../shared/components/pedido-evidencia.component';
 import { PedidoAsignacionModalComponent } from '../../shared/components/pedido-asignacion-modal.component';
 import { KardexConsultaComponent } from '../../shared/components/kardex-consulta.component';
 import { StockVehiculoModalComponent } from '../../shared/components/stock-vehiculo-modal.component';
 import { AdminVehiclesComponent } from './admin-vehicles.component';
 import { EntregaParcialResolucionComponent } from '../../shared/components/entrega-parcial-resolucion.component';
+import { ReservacionPedidoComponent } from '../../shared/components/reservacion-pedido.component';
 import { agruparIngresos, AgrupacionIngresos } from '../shared/reporte-periodo';
 import {  OlitrackService, ProductoRequest} from '../../core/services/olitrack.service';
 import {  Cliente, MovimientoRequest, Pedido, Producto, Repartidor, Rol, Usuario} from '../../core/models/olitrack.models';
@@ -135,8 +135,8 @@ const CAMPO =
     EntregaParcialResolucionComponent,
     IncidenciasChartsComponent,
     OperacionesPanelComponent,
-    PedidoHistorialComponent,
-    PedidoEvidenciaComponent
+    PedidoEvidenciaComponent,
+    ReservacionPedidoComponent
   ],
 
   templateUrl: './admin-dashboard.component.html'

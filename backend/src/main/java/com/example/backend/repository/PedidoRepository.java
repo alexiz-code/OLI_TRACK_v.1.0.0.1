@@ -91,6 +91,8 @@ public class PedidoRepository extends FirestoreRepository<Pedido> {
         DocumentReference contadorRef = firestore.collection(Colecciones.SECUENCIAS_PEDIDOS).document(fecha);
         DocumentReference pedidoRef = collection().document(pedido.getId());
         return com.example.backend.util.ReactiveFirebase.defer(() -> firestore.runTransaction(transaction -> {
+            DocumentSnapshot existingOrder = transaction.get(pedidoRef).get();
+            if (existingOrder.exists()) return existingOrder.toObject(Pedido.class);
             DocumentSnapshot contador = transaction.get(contadorRef).get();
             long siguiente = Math.addExact(contador.exists() && contador.getLong("secuencia") != null
                     ? contador.getLong("secuencia") : 0L, 1L);

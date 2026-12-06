@@ -259,6 +259,35 @@ class PedidoEvidenciaTest {
     }
 
     @Test
+    void administradorPuedeSolicitarComprobanteProtegido() {
+        Pedido pedido = new Pedido();
+        pedido.setId("pedido-1");
+        pedido.setEvidenciaStoragePath("evidencias/pedido-1/pago.jpg");
+        when(pedidoRepository.findById("pedido-1")).thenReturn(Mono.just(pedido));
+        when(storage.get(any(BlobId.class))).thenReturn(null);
+
+        StepVerifier.create(pedidoService.descargarEvidencia("pedido-1", "uid-admin", Rol.ADMINISTRADOR))
+                .expectError()
+                .verify();
+        verify(storage).get(any(BlobId.class));
+    }
+
+    @Test
+    void repartidorNoPuedeDescargarComprobanteDelPedido() {
+        Pedido pedido = new Pedido();
+        pedido.setId("pedido-1");
+        pedido.setEvidenciaStoragePath("evidencias/pedido-1/pago.jpg");
+        when(pedidoRepository.findById("pedido-1")).thenReturn(Mono.just(pedido));
+
+        StepVerifier.create(pedidoService.descargarEvidencia("pedido-1", "uid-repartidor", Rol.REPARTIDOR))
+                .expectErrorSatisfies(error -> {
+                    ApiException apiError = (ApiException) error;
+                    assertEquals(HttpStatus.FORBIDDEN, apiError.getStatus());
+                }).verify();
+        verifyNoInteractions(storage);
+    }
+
+    @Test
     void clienteSoloRecibeGpsDeEntregasDeSuPedidoYNoPuedeConsultarOtroCliente() {
         Pedido own = new Pedido(); own.setId("own-order"); own.setClienteId("owner-client");
         own.setEstado(com.example.backend.model.EstadoPedido.EN_CAMINO);
