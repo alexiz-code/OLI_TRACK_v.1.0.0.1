@@ -53,7 +53,7 @@ export interface DeclaracionTurno {
 
 export interface ComparacionEta {
   zona: string;
-  franja: string;
+  horaPedido: string;
   entregas: number;
   estimado: number;
   real: number;

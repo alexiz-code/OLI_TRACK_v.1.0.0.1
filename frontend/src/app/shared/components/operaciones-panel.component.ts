@@ -114,9 +114,9 @@ import { PedidoHistorialComponent } from './pedido-historial.component';
         </form>
         @if (calidad(); as datos) {
           <div class="overflow-x-auto"><table class="w-full min-w-[560px] text-left text-xs">
-            <thead><tr class="bg-slate-50"><th class="p-2">Zona de entrega</th><th>Hora local de Ayacucho</th><th>Entregas con datos</th><th>Estimación base (min)</th><th>Real: asignación a confirmación (min)</th><th>Diferencia: real frente a estimado</th></tr></thead>
-            <tbody>@for (fila of datos; track fila.zona + fila.franja) {
-              <tr class="border-b"><td class="p-2">{{ fila.zona }}</td><td>{{ fila.franja }}</td><td>{{ fila.entregas }}</td>
+            <thead><tr class="bg-slate-50"><th class="p-2">Zona de entrega</th><th>Hora de pedido</th><th>Entregas con datos</th><th>Estimación base (min)</th><th>Real: asignación a confirmación (min)</th><th>Diferencia: real frente a estimado</th></tr></thead>
+            <tbody>@for (fila of datos; track $index) {
+              <tr class="border-b"><td class="p-2">{{ fila.zona }}</td><td>{{ fila.horaPedido }}</td><td>{{ fila.entregas }}</td>
               <td>{{ fila.estimado | number:'1.1-1' }}</td><td>{{ fila.real | number:'1.1-1' }}</td><td>{{ diferenciaLegible(fila.diferencia) }}</td></tr>
             } @empty { <tr><td colspan="6" class="p-2">No hay entregas con ambas marcas para el período.</td></tr> }</tbody>
           </table></div>

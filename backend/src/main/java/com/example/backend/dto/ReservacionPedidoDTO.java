@@ -22,6 +22,8 @@ public final class ReservacionPedidoDTO {
         @NotNull private LocalDate fechaEntrega;
         @NotNull private LocalTime horaEntrega;
         private String metodoPago;
+        private String direccionEntrega;
+        private String distritoEntrega;
         @NotEmpty @Valid private List<LineaRequest> productos;
     }
     @Data @NoArgsConstructor
@@ -37,6 +39,8 @@ public final class ReservacionPedidoDTO {
         private String fechaEntrega;
         private String horaEntrega;
         private String zonaHoraria;
+        private String direccionEntrega;
+        private String distritoEntrega;
         private String metodoPago;
         private BigDecimal totalReferencial;
         private String estado;

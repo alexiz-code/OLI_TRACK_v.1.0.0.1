@@ -165,7 +165,9 @@ public class ReservacionPedidoService {
             model.setCreadoPorUid(uid); model.setIdempotencyKey(request.getIdempotencyKey()); model.setProductos(lineas);
             model.setFechaEntrega(request.getFechaEntrega().toString()); model.setHoraEntrega(request.getHoraEntrega().toString());
             model.setZonaHoraria("America/Lima"); model.setEstado("PROGRAMADA");
-            model.setDireccionEntrega(cliente.getDireccion());
+            model.setDireccionEntrega(request.getDireccionEntrega() == null || request.getDireccionEntrega().isBlank()
+                    ? cliente.getDireccion() : request.getDireccionEntrega().trim());
+            model.setDistritoEntrega(request.getDistritoEntrega());
             model.setMetodoPago(request.getMetodoPago() == null ? MetodoPago.EFECTIVO.name() : request.getMetodoPago());
             model.setTotalReferencial(lineas.stream().map(ReservacionPedido.Linea::getSubtotal).reduce(BigDecimal.ZERO, BigDecimal::add));
             tx.set(ref, model); return model;
@@ -234,7 +236,7 @@ public class ReservacionPedidoService {
                     .map(l -> new com.example.backend.dto.DetallePedidoDTO(null, l.getProductoId(), l.getCantidad(), null, null)).toList();
             MetodoPago metodo = MetodoPago.valueOf(r.getMetodoPago() == null ? "EFECTIVO" : r.getMetodoPago());
             return pedidos.crearDesdeReservacion(r.getId(), r.getClienteId(), r.getCreadoPorUid(),
-                            r.getDireccionEntrega(), metodo,
+                            r.getDireccionEntrega(), r.getDistritoEntrega(), metodo,
                             LocalDateTime.of(java.time.LocalDate.parse(r.getFechaEntrega()), LocalTime.parse(r.getHoraEntrega())), lineas)
                     .flatMap(p -> finalizarActivacion(id, token, p.getId(), p.getNumeroComercial(), null, null, true))
                     .onErrorResume(error -> {
@@ -269,6 +271,7 @@ public class ReservacionPedidoService {
     private ReservacionPedidoDTO.Response aDto(ReservacionPedido p) {
         ReservacionPedidoDTO.Response r = new ReservacionPedidoDTO.Response(); r.setId(p.getId()); r.setClienteId(p.getClienteId());
         r.setFechaEntrega(p.getFechaEntrega()); r.setHoraEntrega(p.getHoraEntrega()); r.setZonaHoraria(p.getZonaHoraria());
+        r.setDireccionEntrega(p.getDireccionEntrega()); r.setDistritoEntrega(p.getDistritoEntrega());
         r.setMetodoPago(p.getMetodoPago()); r.setPedidoId(p.getPedidoId()); r.setNumeroPedido(p.getNumeroPedido());
         r.setCodigoMotivoPendiente(p.getCodigoMotivoPendiente()); r.setMotivoPendiente(p.getMotivoPendiente());
         r.setTotalReferencial(p.getTotalReferencial()); r.setEstado(p.getEstado()); r.setCreadoEn(p.getCreadoEn());

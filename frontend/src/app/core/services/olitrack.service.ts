@@ -19,12 +19,14 @@ export type { ProductoRequest } from '../models/producto.models';
 
 export interface ReservacionPedido {
   id: string; clienteId: string; fechaEntrega: string; horaEntrega: string; zonaHoraria: string;
+  direccionEntrega?: string; distritoEntrega?: string;
   estado: string; totalReferencial: number; creadoEn: string; metodoPago?: string;
   pedidoId?: string; numeroPedido?: string; codigoMotivoPendiente?: string; motivoPendiente?: string;
   productos: Array<{ productoId: string; nombreProducto: string; cantidad: number; precioUnitario: number; subtotal: number }>;
 }
 export interface ReservacionPedidoRequest {
   idempotencyKey: string; fechaEntrega: string; horaEntrega: string; metodoPago?: string;
+  direccionEntrega?: string; distritoEntrega?: string;
   productos: Array<{ productoId: string; cantidad: number }>;
 }
 
@@ -1360,6 +1362,7 @@ async reloadClienteProfile(): Promise<void> {
     clienteId: string,
     data: {
       direccionEntrega: string;
+      distritoEntrega?: string;
       ubicacionEntrega?: {
         latitud: number;
         longitud: number;
@@ -1415,6 +1418,7 @@ async reloadClienteProfile(): Promise<void> {
   async createOrder(
     data: {
       direccionEntrega: string;
+      distritoEntrega?: string;
       ubicacionEntrega?: {
         latitud: number;
         longitud: number;
@@ -1437,6 +1441,9 @@ async reloadClienteProfile(): Promise<void> {
     const request: PedidoCrearRequest = {
       direccionEntrega:
         data.direccionEntrega,
+
+      distritoEntrega:
+        data.distritoEntrega,
 
       ubicacionEntrega:
         data.ubicacionEntrega,

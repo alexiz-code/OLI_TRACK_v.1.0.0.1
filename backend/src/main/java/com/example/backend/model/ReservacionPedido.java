@@ -22,6 +22,7 @@ public class ReservacionPedido implements EntidadFirestore {
     private String horaEntrega;
     private String zonaHoraria;
     private String direccionEntrega;
+    private String distritoEntrega;
     private String metodoPago;
     private BigDecimal totalReferencial;
     private String estado;

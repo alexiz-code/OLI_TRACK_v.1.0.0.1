@@ -229,6 +229,7 @@ public class EntityMapper {
                 model.getEstado(),
                 model.getTotal(),
                 model.getDireccionEntrega(),
+                model.getDistritoEntrega(),
                 toDTO(model.getUbicacionEntrega()),
                 model.getObservaciones(),
                 model.getMetodoPago(),

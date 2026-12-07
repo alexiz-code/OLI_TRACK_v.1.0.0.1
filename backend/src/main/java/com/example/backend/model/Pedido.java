@@ -40,6 +40,8 @@ public class Pedido implements EntidadFirestore {
     private EstadoPedido estado = EstadoPedido.PENDIENTE;
     private BigDecimal total;
     private String direccionEntrega;
+    /** District is stored separately from the visible street/address for reliable reporting. */
+    private String distritoEntrega;
     private Ubicacion ubicacionEntrega;
     private String observaciones;
 

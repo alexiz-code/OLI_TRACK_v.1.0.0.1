@@ -61,6 +61,7 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
   }
 
   checkoutDireccion = '';
+  checkoutDistrito = '';
   checkoutObservaciones = '';
 
   profileNombreNegocio = '';
@@ -83,6 +84,8 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
     } catch (error: unknown) {
       console.error('Error al cargar configuración:', error);
     }
+
+    try { await this.service.reloadZonas(); } catch { /* The district can still be entered/selected after retrying. */ }
 
     // Cargar el perfil una sola vez.
     await this.cargarPerfilCliente();
@@ -355,6 +358,7 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
     if (perfil.direccion && !this.checkoutDireccion.trim()) {
       this.checkoutDireccion = perfil.direccion;
     }
+    if (!this.checkoutDistrito) this.checkoutDistrito = this.distritoEnDireccion(this.checkoutDireccion);
 
     if (this.metodos().length === 0) {
       this.errorCheckout =
@@ -376,6 +380,10 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
 
     if (!this.checkoutDireccion.trim()) {
       this.errorCheckout = 'Ingresa una dirección de entrega.';
+      return;
+    }
+    if (!this.checkoutDistrito) {
+      this.errorCheckout = 'Selecciona el distrito de la dirección de entrega.';
       return;
     }
 
@@ -400,6 +408,7 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
     try {
       await this.service.createOrder({
         direccionEntrega: this.checkoutDireccion.trim(),
+        distritoEntrega: this.checkoutDistrito,
         ubicacionEntrega: perfil.ubicacion,
         observaciones: this.checkoutObservaciones.trim() || undefined,
         metodoPago: this.selectedMetodo()
@@ -419,6 +428,24 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
     } finally {
       this.confirmando.set(false);
     }
+  }
+
+  distritosDisponibles(): string[] {
+    return [...new Set(this.service.zonas().filter(zona => zona.activa && zona.distrito?.trim()).map(zona => zona.distrito.trim()))];
+  }
+
+  actualizarDireccionCheckout(direccion: string): void {
+    this.checkoutDireccion = direccion;
+    this.checkoutDistrito = this.distritoEnDireccion(direccion);
+  }
+
+  private distritoEnDireccion(direccion: string): string {
+    const segmentos = new Set(direccion.split(/[,;]/).map(value => this.normalizarTexto(value)));
+    return this.distritosDisponibles().find(distrito => segmentos.has(this.normalizarTexto(distrito))) ?? '';
+  }
+
+  private normalizarTexto(value: string): string {
+    return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
   }
 
   async subirComprobante(

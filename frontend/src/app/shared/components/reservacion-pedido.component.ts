@@ -17,9 +17,11 @@ import { OlitrackService, ReservacionPedido } from '../../core/services/olitrack
           <div class="space-y-3">
             @if (modo !== 'CLIENTE' && !clienteInicialId) {
               <label class="block text-sm font-semibold">Cliente
-                <select [(ngModel)]="clienteId" name="clienteReservacion" class="mt-1 w-full rounded-lg border border-slate-300 p-2"><option value="">Seleccionar cliente…</option>@for (cliente of service.clientes(); track cliente.id) {<option [value]="cliente.id">{{ service.nombreClienteVisible(cliente.id) }}</option>}</select>
+                <select [ngModel]="clienteId" (ngModelChange)="seleccionarCliente($event)" name="clienteReservacion" class="mt-1 w-full rounded-lg border border-slate-300 p-2"><option value="">Seleccionar cliente…</option>@for (cliente of service.clientes(); track cliente.id) {<option [value]="cliente.id">{{ service.nombreClienteVisible(cliente.id) }}</option>}</select>
               </label>
             }
+            <label class="block text-sm font-semibold">Dirección de entrega<input [ngModel]="direccionEntrega" (ngModelChange)="actualizarDireccion($event)" name="direccionReservacion" required class="mt-1 w-full rounded-lg border border-slate-300 p-2" /></label>
+            <label class="block text-sm font-semibold">Distrito de entrega<select [(ngModel)]="distritoEntrega" name="distritoReservacion" required class="mt-1 w-full rounded-lg border border-slate-300 p-2"><option value="">Seleccionar distrito</option>@for (distrito of distritosDisponibles(); track distrito) {<option [value]="distrito">{{ distrito }}</option>}</select></label>
             <label class="block text-sm font-semibold">Método de pago<select [(ngModel)]="metodoPago" name="metodoPagoReservacion" class="mt-1 w-full rounded-lg border border-slate-300 p-2"><option value="EFECTIVO">Efectivo</option><option value="YAPE">Yape</option><option value="PLIN">Plin</option></select></label>
             <div class="grid grid-cols-2 gap-3">
               <label class="text-sm font-semibold">Fecha de entrega<input type="date" [(ngModel)]="fecha" [min]="hoy" name="fechaReservacion" class="mt-1 w-full rounded-lg border border-slate-300 p-2" /></label>
@@ -72,7 +74,7 @@ export class ReservacionPedidoComponent {
       ? new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Lima', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(siguienteMinuto)
       : '23:59';
   }
-  fecha = ''; hora = ''; clienteId = ''; metodoPago = 'EFECTIVO'; private claveOperacion = this.nuevaClave();
+  fecha = ''; hora = ''; clienteId = ''; metodoPago = 'EFECTIVO'; direccionEntrega = ''; distritoEntrega = ''; private claveOperacion = this.nuevaClave();
   private fechaLima(date: Date): string {
     const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
     const part = (type: string) => parts.find(item => item.type === type)?.value ?? '';
@@ -82,9 +84,16 @@ export class ReservacionPedidoComponent {
     this.abierto.update(v => !v);
     if (this.abierto()) {
       this.clienteId = this.clienteInicialId ?? this.clienteId;
+      try { await this.service.reloadZonas(); } catch { /* The district list can be refreshed after a transient failure. */ }
       if (this.usarCarrito) this.seleccion.set(Object.fromEntries(this.service.cart().map(item => [item.producto.id, item.cantidad])));
       if (this.modo === 'GESTION' && !this.service.clientes().length) await this.service.reloadClientes();
       if (!this.usarCarrito && !this.service.productos().length) await this.service.reloadProductos(this.modo === 'GESTION');
+      if (this.modo === 'CLIENTE') {
+        this.direccionEntrega = this.service.clienteProfile()?.direccion ?? '';
+      } else if (this.clienteId) {
+        this.direccionEntrega = this.service.clientes().find(cliente => cliente.id === this.clienteId)?.direccion ?? '';
+      }
+      this.distritoEntrega = this.distritoEnDireccion(this.direccionEntrega);
       await this.cargar();
     }
   }
@@ -94,6 +103,8 @@ export class ReservacionPedidoComponent {
   async guardar(): Promise<void> {
     this.error.set('');
     if (this.modo === 'GESTION' && !this.clienteId) { this.error.set('Selecciona un cliente.'); return; }
+    if (!this.direccionEntrega.trim()) { this.error.set('Ingresa la dirección de entrega.'); return; }
+    if (!this.distritoEntrega) { this.error.set('Selecciona el distrito de la dirección de entrega.'); return; }
     if (!this.fecha || !this.hora) { this.error.set('Selecciona la fecha y hora de entrega.'); return; }
     const configuracion = this.service.companyConfig();
     const instante = new Date(`${this.fecha}T${this.hora}:00-05:00`);
@@ -107,7 +118,7 @@ export class ReservacionPedidoComponent {
     if (!productos.length || productos.some(p => !Number.isInteger(p.cantidad) || p.cantidad <= 0)) { this.error.set('Selecciona productos con cantidades enteras mayores que cero.'); return; }
     this.guardando.set(true);
     try {
-      await this.service.crearReservacionPedido({ idempotencyKey: this.claveOperacion, fechaEntrega: this.fecha, horaEntrega: this.hora, metodoPago: this.metodoPago, productos }, this.modo === 'GESTION' ? this.clienteId : undefined);
+      await this.service.crearReservacionPedido({ idempotencyKey: this.claveOperacion, fechaEntrega: this.fecha, horaEntrega: this.hora, metodoPago: this.metodoPago, direccionEntrega: this.direccionEntrega.trim(), distritoEntrega: this.distritoEntrega, productos }, this.modo === 'GESTION' ? this.clienteId : undefined);
       this.claveOperacion = this.nuevaClave(); this.seleccion.set({}); this.fecha = ''; this.hora = ''; await this.cargar();
     } catch (e: any) { this.error.set(this.service.mensajeError(e, 'No se pudo registrar la reservación.')); }
     finally { this.guardando.set(false); }
@@ -116,6 +127,18 @@ export class ReservacionPedidoComponent {
     try { await this.service.cancelarReservacionPedido(reserva.id); await this.cargar(); }
     catch (e: any) { this.error.set(this.service.mensajeError(e, 'No se pudo cancelar la reservaci?n o su pedido asociado.')); }
   }
+  seleccionarCliente(id: string): void {
+    this.clienteId = id;
+    this.direccionEntrega = this.service.clientes().find(cliente => cliente.id === id)?.direccion ?? '';
+    this.distritoEntrega = this.distritoEnDireccion(this.direccionEntrega);
+  }
+  actualizarDireccion(value: string): void { this.direccionEntrega = value; this.distritoEntrega = this.distritoEnDireccion(value); }
+  distritosDisponibles(): string[] { return [...new Set(this.service.zonas().filter(z => z.activa && z.distrito?.trim()).map(z => z.distrito.trim()))]; }
+  private distritoEnDireccion(value: string): string {
+    const parts = new Set(value.split(/[,;]/).map(part => this.normalizar(part)));
+    return this.distritosDisponibles().find(district => parts.has(this.normalizar(district))) ?? '';
+  }
+  private normalizar(value: string): string { return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase(); }
   private dentroHorario(config: { validarHorarioAtencion?: boolean; horarioApertura?: string; horarioCierre?: string; diasAtencion?: string }, fecha: string, hora: string): boolean {
     const weekday = new Intl.DateTimeFormat('es-PE', { timeZone: 'America/Lima', weekday: 'long' }).format(new Date(`${fecha}T12:00:00-05:00`));
     const normalizar = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();

@@ -199,8 +199,15 @@ public class PedidoService {
     public Mono<PedidoDTO.Response> crearDesdeReservacion(String reservaId, String clienteId, String uid,
             String direccionEntrega, MetodoPago metodoPago, java.time.LocalDateTime fechaHoraEntrega,
             List<DetallePedidoDTO> productos) {
+        return crearDesdeReservacion(reservaId, clienteId, uid, direccionEntrega, null, metodoPago, fechaHoraEntrega, productos);
+    }
+
+    public Mono<PedidoDTO.Response> crearDesdeReservacion(String reservaId, String clienteId, String uid,
+            String direccionEntrega, String distritoEntrega, MetodoPago metodoPago, java.time.LocalDateTime fechaHoraEntrega,
+            List<DetallePedidoDTO> productos) {
         PedidoDTO.CrearRequest request = new PedidoDTO.CrearRequest(direccionEntrega, null,
                 "Reserva programada ID: " + reservaId, metodoPago, productos);
+        request.setDistritoEntrega(distritoEntrega);
         String orderId = UUID.nameUUIDFromBytes(("reservacion:" + reservaId).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
         Mono<PedidoDTO.Response> crearNuevo = configuracionService.obtener()
                 .flatMap(cfg -> resolverUbicacionEntrega(clienteId, null)
@@ -342,6 +349,7 @@ public class PedidoService {
         pedido.setEstado(EstadoPedido.PENDIENTE);
         pedido.setTotal(total);
         pedido.setDireccionEntrega(request.getDireccionEntrega());
+        pedido.setDistritoEntrega(request.getDistritoEntrega());
         pedido.setUbicacionEntrega(mapper.toModel(ubicacionEntrega));
         pedido.setObservaciones(request.getObservaciones());
         pedido.setMetodoPago(request.getMetodoPago());

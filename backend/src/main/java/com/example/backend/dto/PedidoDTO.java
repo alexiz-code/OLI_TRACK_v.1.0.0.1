@@ -36,6 +36,9 @@ public class PedidoDTO {
         @NotBlank(message = "La dirección de entrega es obligatoria")
         private String direccionEntrega;
 
+        /** Optional for legacy requests; new UI submissions include the selected district. */
+        private String distritoEntrega;
+
         @Valid
         private UbicacionDTO ubicacionEntrega;
 
@@ -47,6 +50,12 @@ public class PedidoDTO {
         @NotEmpty(message = "El pedido debe tener al menos un producto")
         @Valid
         private List<DetallePedidoDTO> productos;
+
+        /** Compatibility overload for existing internal callers. */
+        public CrearRequest(String direccionEntrega, UbicacionDTO ubicacionEntrega, String observaciones,
+                            MetodoPago metodoPago, List<DetallePedidoDTO> productos) {
+            this(direccionEntrega, null, ubicacionEntrega, observaciones, metodoPago, productos);
+        }
     }
     @Data
     @NoArgsConstructor
@@ -183,6 +192,7 @@ public class PedidoDTO {
         private EstadoPedido estado;
         private BigDecimal total;
         private String direccionEntrega;
+        private String distritoEntrega;
         private UbicacionDTO ubicacionEntrega;
         private String observaciones;
         private MetodoPago metodoPago;

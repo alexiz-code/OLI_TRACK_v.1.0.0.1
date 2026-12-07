@@ -1,4 +1,4 @@
-import { Component, inject, input, output, signal } from '@angular/core';
+import { Component, OnInit, inject, input, output, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Cliente, Pedido, Producto } from '../../core/models/olitrack.models';
@@ -84,6 +84,12 @@ import { OlitrackService } from '../../core/services/olitrack.service';
                 <option value="TRANSFERENCIA">Transferencia</option>
               </select>
             </label>
+            <label class="mt-3 block text-xs font-semibold text-slate-700">Distrito de entrega
+              <select [(ngModel)]="distritoEntrega" name="distritoEntrega" required class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                <option value="">Seleccionar distrito</option>
+                @for (distrito of distritosDisponibles(); track distrito) {<option [value]="distrito">{{ distrito }}</option>}
+              </select>
+            </label>
             <label class="mt-3 block text-xs font-semibold text-slate-700">
               Observaciones
               <textarea [(ngModel)]="observaciones" name="observaciones" rows="3" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"></textarea>
@@ -95,7 +101,7 @@ import { OlitrackService } from '../../core/services/olitrack.service';
 
             <div class="mt-4 flex gap-2">
               <button type="button" (click)="cerrar.emit()" [disabled]="guardando()" class="flex-1 rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-bold text-slate-700">Cancelar</button>
-              <button type="button" (click)="confirmar()" [disabled]="guardando() || lineasSeleccionadas().length === 0"
+              <button type="button" (click)="confirmar()" [disabled]="guardando() || lineasSeleccionadas().length === 0 || !distritoEntrega"
                 class="flex-1 rounded-xl bg-blue-600 px-3 py-2.5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
                 {{ guardando() ? 'Guardando...' : 'Confirmar pedido' }}
               </button>
@@ -106,7 +112,7 @@ import { OlitrackService } from '../../core/services/olitrack.service';
     </div>
   `
 })
-export class PedidoAsignacionModalComponent {
+export class PedidoAsignacionModalComponent implements OnInit {
   readonly cliente = input.required<Cliente>();
   readonly nombreCliente = input('');
   readonly cerrado = output<void>();
@@ -122,6 +128,18 @@ export class PedidoAsignacionModalComponent {
   busqueda = '';
   observaciones = '';
   metodoPago: 'EFECTIVO' | 'YAPE' | 'PLIN' | 'TRANSFERENCIA' = 'EFECTIVO';
+  distritoEntrega = '';
+
+  async ngOnInit(): Promise<void> {
+    if (!this.service.zonas().length) await this.service.reloadZonas();
+    this.distritoEntrega = this.distritosDisponibles().find(distrito =>
+      this.normalizar(this.cliente().direccion).split(/[,;]/).map(parte => parte.trim()).includes(this.normalizar(distrito))
+    ) ?? '';
+  }
+
+  distritosDisponibles(): string[] {
+    return [...new Set(this.service.zonas().filter(zona => zona.activa && zona.distrito?.trim()).map(zona => zona.distrito.trim()))];
+  }
 
   readonly productosFiltrados = () => {
     const term = this.normalizar(this.busqueda);
@@ -165,11 +183,13 @@ export class PedidoAsignacionModalComponent {
   async confirmar(): Promise<void> {
     const lineas = this.lineasSeleccionadas();
     if (!lineas.length) return;
+    if (!this.distritoEntrega) { this.error.set('Selecciona el distrito de la dirección de entrega.'); return; }
     this.guardando.set(true);
     this.error.set('');
     try {
       const pedido = await this.service.crearPedidoRapido(this.cliente().id, {
         direccionEntrega: this.cliente().direccion,
+        distritoEntrega: this.distritoEntrega,
         ubicacionEntrega: this.cliente().ubicacion,
         observaciones: this.observaciones.trim() || undefined,
         metodoPago: this.metodoPago,

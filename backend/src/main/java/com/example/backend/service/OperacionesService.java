@@ -317,41 +317,43 @@ public class OperacionesService {
     private static int entero(Map<String, Object> m, String campo) { return ((Number) m.get(campo)).intValue(); }
     static <T> List<T> lista(List<T> lista) { return lista == null ? List.of() : lista; }
 
-    public record ComparacionEta(String zona, String franja, long entregas, double estimado, double real, double diferencia) {}
-    private record Muestra(String zona, int hora, double estimado, double real) {}
+    public record ComparacionEta(String zona, String horaPedido, long entregas, double estimado, double real, double diferencia) {}
+    private record Muestra(String zona, String horaPedido, double estimado, double real) {}
 
     public Mono<List<ComparacionEta>> calidad(LocalDate desde, LocalDate hasta) {
         return Mono.zip(pedidos.findAll().collectMap(Pedido::getId), entregas.findAll().collectList(),
                 zonas.findByField("activa", true).collectList()).map(datos -> {
             List<Muestra> muestras = new ArrayList<>();
             datos.getT1().values().stream().filter(p -> p.getModalidadReparto() != ModalidadReparto.MULTIPLE && p.getEstado() == EstadoPedido.ENTREGADO)
-                    .forEach(p -> muestrear(muestras, p, p.getAsignadoEn(), p.getEntregadoEn(), p.getEtaRutaMinutos(), desde, hasta, datos.getT3()));
+                    .forEach(p -> muestrear(muestras, p, p.getCreadoEn(), p.getAsignadoEn(), p.getEntregadoEn(), p.getEtaRutaMinutos(), desde, hasta, datos.getT3()));
             datos.getT2().stream().filter(e -> e.getEstado() == EstadoEntregaParcial.ENTREGADA)
-                    .forEach(e -> muestrear(muestras, datos.getT1().get(e.getPedidoId()), e.getAsignadoEn(),
+                    .forEach(e -> muestrear(muestras, datos.getT1().get(e.getPedidoId()),
+                            datos.getT1().get(e.getPedidoId()) == null ? null : datos.getT1().get(e.getPedidoId()).getCreadoEn(), e.getAsignadoEn(),
                             e.getEntregadoEn(), e.getTiempoEstimadoMinutos(), desde, hasta, datos.getT3()));
-            return muestras.stream().collect(Collectors.groupingBy(m -> m.zona() + "|" + m.hora(), TreeMap::new, Collectors.toList()))
-                    .values().stream().map(grupo -> {
-                        var primero = grupo.getFirst();
-                        double estimado = grupo.stream().mapToDouble(Muestra::estimado).average().orElseThrow();
-                        double real = grupo.stream().mapToDouble(Muestra::real).average().orElseThrow();
-                        return new ComparacionEta(primero.zona(), "%02d:00–%02d:00".formatted(primero.hora(), primero.hora()+4),
-                                grupo.size(), estimado, real, real - estimado);
-                    }).toList();
+            return muestras.stream().map(m -> new ComparacionEta(m.zona(), m.horaPedido(), 1,
+                            m.estimado(), m.real(), m.real() - m.estimado()))
+                    .toList();
         });
     }
 
-    private static void muestrear(List<Muestra> out, Pedido p, Date inicio, Date fin,
+    private static void muestrear(List<Muestra> out, Pedido p, Date creadoEn, Date inicio, Date fin,
                                   Number eta, LocalDate desde, LocalDate hasta, List<Zona> zonas) {
         if (p == null || inicio == null || fin == null || eta == null || eta.doubleValue() <= 0 || fin.before(inicio)) return;
-        var fecha = inicio.toInstant().atZone(LIMA);
-        if (fecha.toLocalDate().isBefore(desde) || fecha.toLocalDate().isAfter(hasta)) return;
-        // Las zonas actuales no tienen polígonos: solo usar un distrito explícito del domicilio.
+        // Keep the report's date range tied to the delivery attempt (as before); only
+        // the displayed clock is the order creation time.
+        var fechaFiltro = inicio.toInstant().atZone(LIMA);
+        if (fechaFiltro.toLocalDate().isBefore(desde) || fechaFiltro.toLocalDate().isAfter(hasta)) return;
+        String horaPedido = creadoEn == null ? "No disponible"
+                : java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss").format(creadoEn.toInstant().atZone(LIMA));
         String zona = zonaVerificada(p, zonas);
-        out.add(new Muestra(zona, fecha.getHour() / 4 * 4, eta.doubleValue(), (fin.getTime() - inicio.getTime()) / 60000.0));
+        out.add(new Muestra(zona, horaPedido, eta.doubleValue(), (fin.getTime() - inicio.getTime()) / 60000.0));
     }
 
     static String zonaVerificada(Pedido pedido, List<Zona> zonas) {
-        Set<String> partes = Arrays.stream(Objects.toString(pedido.getDireccionEntrega(), "").split("[,;]"))
+        String distritoPedido = pedido.getDistritoEntrega();
+        Set<String> partes = distritoPedido != null && !distritoPedido.isBlank()
+                ? Set.of(distritoPedido.trim().toLowerCase(Locale.ROOT))
+                : Arrays.stream(Objects.toString(pedido.getDireccionEntrega(), "").split("[,;]"))
                 .map(String::trim).map(s -> s.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
         var coincidencias = zonas.stream().filter(z -> z.getDistrito() != null
                 && partes.contains(z.getDistrito().trim().toLowerCase(Locale.ROOT))).toList();

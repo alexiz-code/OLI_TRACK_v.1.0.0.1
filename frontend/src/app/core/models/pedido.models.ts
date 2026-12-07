@@ -119,6 +119,7 @@ export interface Pedido {
   estado: EstadoPedido;
   total: number;
   direccionEntrega: string;
+  distritoEntrega?: string;
   ubicacionEntrega?: Ubicacion;
   observaciones?: string;
   metodoPago: MetodoPago;
@@ -143,6 +144,7 @@ export interface Pedido {
 
 export interface PedidoCrearRequest {
   direccionEntrega: string;
+  distritoEntrega?: string;
   ubicacionEntrega?: Ubicacion;
   observaciones?: string;
   metodoPago: MetodoPago;

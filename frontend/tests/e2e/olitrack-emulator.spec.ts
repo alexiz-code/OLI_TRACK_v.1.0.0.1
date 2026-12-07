@@ -107,6 +107,8 @@ async function createFiftyBagOrder(page: Page, requestedQuantity = 50) {
   await expect(page.locator('aside').getByText(String(requestedQuantity), { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Completar pedido' }).click();
   await page.getByRole('button', { name: 'EFECTIVO', exact: true }).click();
+  await page.getByLabel('Dirección de entrega').fill('Av. Mariscal Cáceres');
+  await page.getByLabel('Distrito de entrega').selectOption({ label: 'San Juan Bautista' });
   const guardado = page.waitForResponse(r => r.url().endsWith('/api/pedidos') && r.request().method() === 'POST');
   await page.getByRole('button', { name: 'Confirmar pedido', exact: true }).click();
   const pedidoResponse = await guardado;
@@ -235,6 +237,8 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
   test.setTimeout(180_000);
   await createFiftyBagOrder(page);
   const { order, adminToken } = await loadAdminOrder(request);
+  expect(order.direccionEntrega).toBe('Av. Mariscal Cáceres');
+  expect(order.distritoEntrega).toBe('San Juan Bautista');
   const quantities = order.entregasParciales.map((delivery: any) => delivery.productos[0].cantidadAsignada).sort((a: number, b: number) => a - b);
   expect(quantities).toEqual([20, 30]);
   expect(order.total).toBe(500);
@@ -293,6 +297,7 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
   expect(finalOrders).toHaveLength(1);
   const finalOrder = finalOrders[0];
   expect(finalOrder.estado).toBe('ENTREGADO');
+  expect(finalOrder.distritoEntrega).toBe('San Juan Bautista');
   expect(finalOrder.progresoProductos[0]).toMatchObject({ cantidadSolicitada: 50, cantidadAsignada: 50, cantidadEntregada: 50, cantidadPendiente: 0 });
   expect(finalOrder.entregasParciales.every((delivery: any) => delivery.estado === 'ENTREGADA')).toBeTruthy();
 
@@ -310,6 +315,26 @@ test('pedido único de 50 bolsas en 20/30, reparto automático y reporte de S/ 5
   expect(revenuesByDriver.reduce((sum: number, row: any) => sum + row.cobrosEfectivo, 0)).toBe(2);
   expect(revenuesByDriver.reduce((sum: number, row: any) => sum + row.ingresosEfectivo, 0)).toBe(500);
   expect(revenuesByDriver.reduce((sum: number, row: any) => sum + row.ingresosYape + row.ingresosPlin, 0)).toBe(0);
+
+  // Both partial-delivery rows display the generated order's creation clock,
+  // while retaining their own ETA and measured assignment-to-confirmation time.
+  const limaDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date());
+  const createdAtUpdate = await request.patch(
+    `http://127.0.0.1:8080/v1/projects/demo-olitrack-integration/databases/(default)/documents/pedidos/${order.id}?updateMask.fieldPaths=creadoEn`,
+    { headers: { authorization: 'Bearer owner' }, data: { fields: { creadoEn: { timestampValue: `${limaDate}T20:34:18-05:00` } } } },
+  );
+  expect(createdAtUpdate.ok(), await createdAtUpdate.text()).toBeTruthy();
+  const quality = await apiGet(request, `/operaciones/calidad-eta?desde=${limaDate}&hasta=${limaDate}`, adminToken);
+  const orderRows = quality.filter((row: any) => row.zona === 'Zona San Juan Bautista E2E' && row.horaPedido === '20:34:18');
+  expect(orderRows).toHaveLength(2);
+  expect(orderRows.every((row: any) => row.entregas === 1 && row.estimado > 0 && row.real >= 0)).toBeTruthy();
+  const removeDistrict = await request.patch(
+    `http://127.0.0.1:8080/v1/projects/demo-olitrack-integration/databases/(default)/documents/pedidos/${order.id}?updateMask.fieldPaths=distritoEntrega`,
+    { headers: { authorization: 'Bearer owner' }, data: { fields: {} } },
+  );
+  expect(removeDistrict.ok(), await removeDistrict.text()).toBeTruthy();
+  const legacyQuality = await apiGet(request, `/operaciones/calidad-eta?desde=${limaDate}&hasta=${limaDate}`, adminToken);
+  expect(legacyQuality.filter((row: any) => row.zona === 'Zona no identificada' && row.horaPedido === '20:34:18')).toHaveLength(2);
 
   for (let index = 0; index < seed.users.drivers.length; index += 1) {
     const vehicle = seed.users.drivers[index].vehiculoId;
@@ -417,7 +442,7 @@ test('catálogo cliente no expone cantidades y reservaciones futuras quedan fuer
   const tomorrow = new Date(`${today}T12:00:00-05:00`); tomorrow.setDate(tomorrow.getDate() + 1);
   const futureDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(tomorrow);
   const data = (idempotencyKey: string, quantity = 1, date = futureDate) => ({
-    idempotencyKey, fechaEntrega: date, horaEntrega: '12:30', productos: [{ productoId: seed.product.id, cantidad: quantity }],
+    idempotencyKey, fechaEntrega: date, horaEntrega: '12:30', distritoEntrega: 'San Juan Bautista', productos: [{ productoId: seed.product.id, cantidad: quantity }],
   });
   const ownCreate = await request.post(`${apiOrigin}/reservaciones-pedido`, {
     headers: { authorization: `Bearer ${clientToken}` }, data: data('e2e-reserva-client-1'),
@@ -488,11 +513,13 @@ test('catálogo cliente no expone cantidades y reservaciones futuras quedan fuer
   await expect(timeInput).toHaveAttribute('min', /^\d{2}:\d{2}$/);
   await dateInput.fill(futureDate);
   await timeInput.fill('12:30');
+  await page.locator('select[name="distritoReservacion"]').selectOption({ label: 'San Juan Bautista' });
   await reservation.getByRole('button', { name: 'Cerrar reservaciones' }).click();
   expect((await firestoreCollection(request, 'reservacionesPedido')).length).toBe(postCountBeforeOpen.length);
   await reservation.getByRole('button', { name: /Pedir por reserv/ }).click();
   await dateInput.fill(futureDate);
   await timeInput.fill('12:30');
+  await page.locator('select[name="distritoReservacion"]').selectOption({ label: 'San Juan Bautista' });
   expect(await reservation.locator('input[aria-label="Incluir Bolsa E2E 5 kg"]').count()).toBe(0);
   const scheduled = page.waitForResponse(r => r.url().includes('/api/reservaciones-pedido') && r.request().method() === 'POST');
   await reservation.getByRole('button', { name: /Guardar reserv/ }).click();
@@ -516,6 +543,7 @@ test('catálogo cliente no expone cantidades y reservaciones futuras quedan fuer
     }
     await rolePage.locator('input[name="fechaReservacion"]').fill(futureDate);
     await rolePage.locator('input[name="horaReservacion"]').fill('12:30');
+    await managedReservation.locator('select[name="distritoReservacion"]').selectOption({ label: 'San Juan Bautista' });
     await rolePage.getByLabel('Incluir Bolsa E2E 5 kg').check();
     const managedCreate = rolePage.waitForResponse(r => r.url().includes(`/api/reservaciones-pedido/cliente/${client.clienteId}`) && r.request().method() === 'POST');
     await managedReservation.getByRole('button', { name: /Guardar reserv/ }).click();
@@ -1120,6 +1148,7 @@ test('supervisor manages catalog, kardex, automatic orders, GPS and incidence re
   await expect(orderProduct).toBeVisible();
   await orderProduct.getByRole('button', { name: '+' }).click();
   await orderProduct.getByRole('button', { name: '+' }).click();
+  await page.getByLabel('Distrito de entrega').selectOption({ label: 'San Juan Bautista' });
   await page.getByRole('button', { name: 'Confirmar pedido' }).click();
   await expect(page.getByText('Resumen del pedido')).toHaveCount(0);
   const orders = await apiGet(request, '/pedidos', supervisorToken);
@@ -1138,6 +1167,7 @@ test('supervisor manages catalog, kardex, automatic orders, GPS and incidence re
   const mapOrderProduct = page.locator('article').filter({ hasText: 'Bolsa E2E 5 kg' }).last();
   await expect(mapOrderProduct).toBeVisible();
   await mapOrderProduct.getByRole('button', { name: '+' }).click();
+  await page.getByLabel('Distrito de entrega').selectOption({ label: 'San Juan Bautista' });
   await page.getByRole('button', { name: 'Confirmar pedido' }).click();
   await expect(page.getByText('Resumen del pedido')).toHaveCount(0);
   const ordersAfterMap = await apiGet(request, '/pedidos', supervisorToken);
@@ -1561,7 +1591,7 @@ test('reservaciones se activan al llegar la ventana, planifican una o varias mot
   const createReservation = async (key: string, productId: string, quantity: number) => {
     const response = await request.post(`${apiOrigin}/reservaciones-pedido`, {
       headers: { authorization: `Bearer ${clientToken}` },
-      data: { idempotencyKey: key, fechaEntrega: futureDate, horaEntrega: '12:30', metodoPago: 'EFECTIVO', productos: [{ productoId: productId, cantidad: quantity }] },
+      data: { idempotencyKey: key, fechaEntrega: futureDate, horaEntrega: '12:30', metodoPago: 'EFECTIVO', distritoEntrega: 'San Juan Bautista', productos: [{ productoId: productId, cantidad: quantity }] },
     });
     expect(response.status(), await response.text()).toBe(201);
     return response.json();
@@ -1624,7 +1654,9 @@ test('reservaciones se activan al llegar la ventana, planifican una o varias mot
   for (const response of concurrent) expect(response.status(), await response.text()).toBe(200);
   const split = (await apiGet(request, '/reservaciones-pedido', adminToken)).find((x: any) => x.id === splitReservation.id);
   expect(split.estado, JSON.stringify(split)).toBe('ACTIVADA'); expect(split.numeroPedido).toMatch(/^PED-/);
+  expect(split.distritoEntrega).toBe('San Juan Bautista');
   const splitOrder = await apiGet(request, `/pedidos/${split.pedidoId}`, adminToken);
+  expect(splitOrder.distritoEntrega).toBe('San Juan Bautista');
   expect(new Date(splitOrder.entregaProgramadaEn).toISOString()).toBe(new Date(`${futureDate}T12:30:00-05:00`).toISOString());
   expect(splitOrder.modalidadReparto).toBe('MULTIPLE');
   expect(splitOrder.entregasParciales).toHaveLength(2);
@@ -1646,6 +1678,23 @@ test('reservaciones se activan al llegar la ventana, planifican una o varias mot
     const ownStock = await apiGet(request, `/vehiculos/${driver.vehiculoId}/stock`, adminToken);
     expect(ownStock.find((item: any) => item.productoId === seed.product.id).reservado).toBe(seed.vehicleQuantities[index]);
   }
+  for (const part of splitOrder.entregasParciales) {
+    const driver = seed.users.drivers.find(candidate => candidate.repartidorId === part.repartidorId)!;
+    const token = await signIn(request, driver.email);
+    for (const action of ['llegada', 'confirmar']) {
+      const response = await request.patch(`${apiOrigin}/pedidos/${splitOrder.id}/entregas/${part.id}/${action}`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(response.ok(), await response.text()).toBeTruthy();
+    }
+  }
+  const createdClock = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'America/Lima', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).format(new Date(splitOrder.creadoEn));
+  const localToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date());
+  const reservationQuality = await apiGet(request, `/operaciones/calidad-eta?desde=${localToday}&hasta=${localToday}`, adminToken);
+  const reservationRows = reservationQuality.filter((row: any) => row.zona === 'Zona San Juan Bautista E2E' && row.horaPedido === createdClock);
+  expect(reservationRows).toHaveLength(2);
 
   // Insufficient combined vehicle stock never creates a partial order or leaves a partial reserve.
   const shortProductResponse = await request.post(`${apiOrigin}/productos`, { headers: { authorization: `Bearer ${adminToken}` }, data: {
@@ -1697,7 +1746,7 @@ test('el scheduler activa reservaciones automáticamente al entrar en la ventana
   const create = async (key: string, productId: string, quantity: number) => {
     const response = await request.post(`${apiOrigin}/reservaciones-pedido`, {
       headers: { authorization: `Bearer ${clientToken}` },
-      data: { idempotencyKey: key, fechaEntrega: deliveryDate, horaEntrega: '15:00', metodoPago: 'EFECTIVO', productos: [{ productoId: productId, cantidad: quantity }] },
+      data: { idempotencyKey: key, fechaEntrega: deliveryDate, horaEntrega: '15:00', metodoPago: 'EFECTIVO', distritoEntrega: 'San Juan Bautista', productos: [{ productoId: productId, cantidad: quantity }] },
     });
     expect(response.status(), await response.text()).toBe(201);
     return response.json();

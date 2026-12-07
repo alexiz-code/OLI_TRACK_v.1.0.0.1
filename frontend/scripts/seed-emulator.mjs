@@ -111,6 +111,10 @@ await writeEmulatorDocument('usuarios', adminAuth.localId, {
 });
 const admin = { id: adminAuth.localId, email: 'admin@olitrack.test' };
 const adminToken = adminAuth.idToken;
+await api('/zonas', {
+  method: 'POST', token: adminToken,
+  body: { nombre: 'Zona San Juan Bautista E2E', distrito: 'San Juan Bautista', costoEnvio: 0, tiempoEstimadoMinutos: 30 },
+});
 
 const supervisor = await createUser(adminToken, {
   name: 'Supervisor E2E', email: 'supervisor@olitrack.test', role: 'SUPERVISOR',
