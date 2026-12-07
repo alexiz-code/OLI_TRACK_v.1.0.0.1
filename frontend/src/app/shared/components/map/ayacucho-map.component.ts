@@ -19,6 +19,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import type * as Leaflet from 'leaflet';
 import { ComparacionRepartidoresResponse, RutaResponse } from '../../../core/models/rutas.models';
 import { RutasService } from '../../../core/services/rutas.service';
+import { ReservacionPedidoComponent } from '../reservacion-pedido.component';
 
 import {
   Cliente,
@@ -66,7 +67,7 @@ interface RutaPedidoEnSeguimiento {
   selector: 'app-ayacucho-map',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [DecimalPipe, FormsModule],
+  imports: [DecimalPipe, FormsModule, ReservacionPedidoComponent],
   templateUrl: './ayacucho-map.component.html'
 })
 export class AyacuchoMapComponent {

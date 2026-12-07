@@ -381,11 +381,7 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     oscilador.stop(audio.currentTime + 0.19);
   }
 
-  async abrirAvisoPedido(notificacion: { id: string; pedidoId?: string }): Promise<void> {
-    await this.service.marcarNotificacionLeida(notificacion.id).catch(() => undefined);
-    if (!notificacion.pedidoId) return;
-    document.getElementById(`pedido-${notificacion.pedidoId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
+
 
   clienteParaPedido(pedido: Pedido): Cliente | undefined {
     return this.service.clientes().find(cliente => cliente.id === pedido.clienteId);

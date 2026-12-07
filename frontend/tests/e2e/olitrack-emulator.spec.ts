@@ -101,8 +101,9 @@ async function createFiftyBagOrder(page: Page, requestedQuantity = 50) {
 
   const productCard = page.locator('article').filter({ hasText: 'Bolsa E2E 5 kg' }).first();
   await expect(productCard.getByText('Disponible', { exact: true })).toBeVisible();
-  await productCard.getByRole('spinbutton', { name: 'Cantidad solicitada' }).fill(String(requestedQuantity));
+  await expect(productCard.getByRole('spinbutton', { name: 'Cantidad solicitada' })).toHaveCount(0);
   await productCard.getByRole('button', { name: 'Agregar al carrito' }).click();
+  for (let i = 1; i < requestedQuantity; i++) await page.locator('aside').getByRole('button', { name: 'Aumentar cantidad de Bolsa E2E 5 kg' }).click();
   await expect(page.locator('aside').getByText(String(requestedQuantity), { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Completar pedido' }).click();
   await page.getByRole('button', { name: 'EFECTIVO', exact: true }).click();
@@ -147,7 +148,7 @@ test('assignment notification reaches only its driver and does not repeat on rel
       };
     });
     await login(driverPage, driver.email);
-    await expect(driverPage.getByRole('heading', { name: 'Notificaciones' })).toBeVisible();
+    await expect(driverPage.getByRole('heading', { name: 'Notificaciones' })).toHaveCount(0);
     await driverPage.getByRole('button', { name: 'Activar sonido' }).click();
     await expect(driverPage.getByText('Sonido activado')).toBeVisible();
     return driverPage;
@@ -172,14 +173,18 @@ test('assignment notification reaches only its driver and does not repeat on rel
   const otherDriver = seed.users.drivers.find(driver => driver.repartidorId !== selectedDriver!.repartidorId)!;
   const otherPage = driverPages[seed.users.drivers.indexOf(otherDriver)];
   const visibleNumber = order.numeroComercial ?? order.id;
-  await expect(selectedPage.getByText(new RegExp(`Nuevo pedido asignado|${visibleNumber}`)).first()).toBeVisible({ timeout: 20_000 });
-  await expect(otherPage.getByText(visibleNumber, { exact: false })).toHaveCount(0);
+  await expect(selectedPage.getByRole('heading', { name: 'Notificaciones' })).toHaveCount(0);
+  await expect(otherPage.getByRole('heading', { name: 'Notificaciones' })).toHaveCount(0);
+  const selectedToken = await signIn(request, selectedDriver!.email);
+  const otherToken = await signIn(request, otherDriver.email);
+  await expect.poll(async () => (await apiGet(request, '/notificaciones/mias', selectedToken)).some((item: any) => item.pedidoId === order.id), { timeout: 20_000 }).toBeTruthy();
+  expect((await apiGet(request, '/notificaciones/mias', otherToken)).some((item: any) => item.pedidoId === order.id)).toBeFalsy();
   {
     await expect.poll(() => selectedPage.evaluate(() => Number(sessionStorage.getItem('assignmentToneCount') ?? '0')), { timeout: 15_000 }).toBe(1);
     const beforeReload = await selectedPage.evaluate(() => Number(sessionStorage.getItem('assignmentToneCount') ?? '0'));
     await selectedPage.reload();
-    await expect(selectedPage.getByRole('heading', { name: 'Notificaciones' })).toBeVisible();
-    await expect(selectedPage.getByText(visibleNumber, { exact: false }).first()).toBeVisible();
+    await expect(selectedPage.getByRole('heading', { name: 'Notificaciones' })).toHaveCount(0);
+    await expect(selectedPage.getByRole('button', { name: 'Activar sonido' })).toBeVisible();
     expect(await selectedPage.evaluate(() => Number(sessionStorage.getItem('assignmentToneCount') ?? '0'))).toBe(beforeReload);
   }
   await Promise.all([...driverPages, clientPage].map(p => p.close()));
@@ -467,33 +472,53 @@ test('catálogo cliente no expone cantidades y reservaciones futuras quedan fuer
   const card = page.locator('article').filter({ hasText: 'Bolsa E2E 5 kg' }).first();
   await expect(card.getByText('Disponible', { exact: true })).toBeVisible();
   await expect(card).not.toContainText(/Disponible:\s*\d/);
-  await card.getByRole('spinbutton', { name: 'Cantidad solicitada' }).fill('3');
-  await page.locator('app-reservacion-pedido button').first().click();
+  await expect(card.getByRole('spinbutton', { name: 'Cantidad solicitada' })).toHaveCount(0);
+  await card.getByRole('button', { name: 'Agregar al carrito' }).click();
+  await page.locator('aside').getByRole('button', { name: 'Aumentar cantidad de Bolsa E2E 5 kg' }).click();
+  await page.locator('aside').getByRole('button', { name: 'Aumentar cantidad de Bolsa E2E 5 kg' }).click();
+  const reservation = page.locator('app-reservacion-pedido');
+  const postCountBeforeOpen = await firestoreCollection(request, 'reservacionesPedido');
+  await reservation.getByRole('button', { name: /Pedir por reserv/ }).click();
   await expect(page.getByRole('heading', { name: 'Reservaciones registradas' })).toBeVisible();
+  expect(await firestoreCollection(request, 'reservacionesPedido')).toHaveLength(postCountBeforeOpen.length);
   const dateInput = page.locator('input[name="fechaReservacion"]');
   const timeInput = page.locator('input[name="horaReservacion"]');
   await expect(dateInput).toHaveAttribute('min', today);
   await dateInput.fill(today);
   await expect(timeInput).toHaveAttribute('min', /^\d{2}:\d{2}$/);
   await dateInput.fill(futureDate);
-  await page.locator('input[name="horaReservacion"]').fill('12:30');
-  await page.getByLabel('Incluir Bolsa E2E 5 kg').check();
-  await page.getByRole('spinbutton', { name: 'Cantidad', exact: true }).last().fill('3');
+  await timeInput.fill('12:30');
+  await reservation.getByRole('button', { name: 'Cerrar reservaciones' }).click();
+  expect((await firestoreCollection(request, 'reservacionesPedido')).length).toBe(postCountBeforeOpen.length);
+  await reservation.getByRole('button', { name: /Pedir por reserv/ }).click();
+  await dateInput.fill(futureDate);
+  await timeInput.fill('12:30');
+  expect(await reservation.locator('input[aria-label="Incluir Bolsa E2E 5 kg"]').count()).toBe(0);
   const scheduled = page.waitForResponse(r => r.url().includes('/api/reservaciones-pedido') && r.request().method() === 'POST');
-  await page.locator('app-reservacion-pedido button').nth(1).click();
+  await reservation.getByRole('button', { name: /Guardar reserv/ }).click();
   expect((await scheduled).ok()).toBeTruthy();
   await expect(page.getByText('PROGRAMADA').first()).toBeVisible();
 
   for (const user of [seed.users.admin, seed.users.supervisor]) {
     const rolePage = await browser.newPage();
     await login(rolePage, user.email);
-  await rolePage.locator('app-reservacion-pedido button').first().click();
-    await rolePage.locator('select[name="clienteReservacion"]').selectOption(client.clienteId);
+    let managedReservation;
+    if (user.email === seed.users.admin.email) {
+      const customerSearch = rolePage.getByRole('searchbox', { name: 'Buscar cliente o negocio' });
+      await customerSearch.fill('Bodega E2E Uno');
+      await rolePage.getByRole('button').filter({ hasText: 'Bodega E2E Uno' }).first().click();
+      managedReservation = rolePage.locator('app-reservacion-pedido').last();
+      await managedReservation.getByRole('button', { name: /Pedir por reserv/ }).click();
+    } else {
+      managedReservation = rolePage.locator('app-reservacion-pedido').last();
+      await managedReservation.getByRole('button', { name: /Pedir por reserv/ }).click();
+      await managedReservation.locator('select[name="clienteReservacion"]').selectOption(client.clienteId);
+    }
     await rolePage.locator('input[name="fechaReservacion"]').fill(futureDate);
     await rolePage.locator('input[name="horaReservacion"]').fill('12:30');
     await rolePage.getByLabel('Incluir Bolsa E2E 5 kg').check();
     const managedCreate = rolePage.waitForResponse(r => r.url().includes(`/api/reservaciones-pedido/cliente/${client.clienteId}`) && r.request().method() === 'POST');
-    await rolePage.locator('app-reservacion-pedido button').nth(1).click();
+    await managedReservation.getByRole('button', { name: /Guardar reserv/ }).click();
     expect((await managedCreate).status()).toBe(201);
     await expect(rolePage.getByText('PROGRAMADA').first()).toBeVisible();
     await rolePage.close();

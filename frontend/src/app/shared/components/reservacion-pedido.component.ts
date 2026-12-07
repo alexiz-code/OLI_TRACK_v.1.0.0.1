@@ -7,13 +7,15 @@ import { OlitrackService, ReservacionPedido } from '../../core/services/olitrack
   template: `
     <section class="mb-5 rounded-2xl border border-violet-200 bg-white p-4 shadow-sm">
       <div class="flex flex-wrap items-center justify-between gap-3">
+        @if (!compact) {
         <div><h2 class="font-black text-slate-900">Pedir por reservación</h2><p class="text-sm text-slate-500">Programa una fecha y hora. No se envía a despacho ahora.</p></div>
+        }
         <button type="button" (click)="toggle()" class="rounded-xl bg-violet-700 px-4 py-2 text-sm font-bold text-white">{{ abierto() ? 'Cerrar reservaciones' : 'Pedir por reservación' }}</button>
       </div>
       @if (abierto()) {
         <div class="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <div class="space-y-3">
-            @if (modo !== 'CLIENTE') {
+            @if (modo !== 'CLIENTE' && !clienteInicialId) {
               <label class="block text-sm font-semibold">Cliente
                 <select [(ngModel)]="clienteId" name="clienteReservacion" class="mt-1 w-full rounded-lg border border-slate-300 p-2"><option value="">Seleccionar cliente…</option>@for (cliente of service.clientes(); track cliente.id) {<option [value]="cliente.id">{{ service.nombreClienteVisible(cliente.id) }}</option>}</select>
               </label>
@@ -24,6 +26,12 @@ import { OlitrackService, ReservacionPedido } from '../../core/services/olitrack
               <label class="text-sm font-semibold">Hora de entrega<input type="time" [(ngModel)]="hora" [min]="fecha === hoy ? horaMinima : null" name="horaReservacion" class="mt-1 w-full rounded-lg border border-slate-300 p-2" /></label>
             </div>
             <p class="text-xs text-slate-500">Hora local de Ayacucho (America/Lima). Solo se permiten horarios futuros y de atención.</p>
+            @if (usarCarrito) {
+              <div class="max-h-72 space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-2">
+                @for (item of service.cart(); track item.producto.id) { <div class="flex justify-between gap-2 rounded-lg bg-slate-50 p-2 text-sm"><span>{{ item.producto.nombre }}</span><b>{{ item.cantidad }}</b></div> }
+                @if (!service.cart().length) { <p class="p-2 text-sm text-slate-500">Agrega productos al carrito para reservar.</p> }
+              </div>
+            } @else {
             <div class="max-h-72 space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-2">
               @for (producto of service.productos().filter(p => p.activo); track producto.id) {
                 <div class="flex items-center gap-2 rounded-lg bg-slate-50 p-2">
@@ -33,8 +41,9 @@ import { OlitrackService, ReservacionPedido } from '../../core/services/olitrack
                 </div>
               }
             </div>
+            }
             @if (error()) {<p role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-700">{{ error() }}</p>}
-            <button type="button" (click)="guardar()" [disabled]="guardando()" class="rounded-xl bg-violet-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">{{ guardando() ? 'Guardando…' : 'Guardar reservación' }}</button>
+            <button type="button" (click)="guardar()" [disabled]="guardando() || (usarCarrito && !service.cart().length)" class="rounded-xl bg-violet-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">{{ guardando() ? 'Guardando…' : 'Guardar reservación' }}</button>
           </div>
           <div><h3 class="mb-2 font-bold text-slate-800">Reservaciones registradas</h3><button type="button" (click)="cargar()" class="mb-2 text-sm font-semibold text-violet-700">Actualizar</button>
             <div class="max-h-[28rem] space-y-2 overflow-y-auto">@for (reserva of reservas(); track reserva.id) {<article class="rounded-xl border border-slate-200 p-3 text-sm"><div class="flex justify-between gap-2"><b>{{ reserva.fechaEntrega }} · {{ reserva.horaEntrega }}</b><span class="rounded-full bg-violet-100 px-2 py-0.5 text-xs font-bold text-violet-800">{{ reserva.estado }}</span></div>@if (modo !== 'CLIENTE') {<p class="text-xs text-slate-500">{{ service.nombreClienteVisible(reserva.clienteId) }}</p>}
@@ -49,6 +58,9 @@ import { OlitrackService, ReservacionPedido } from '../../core/services/olitrack
 })
 export class ReservacionPedidoComponent {
   @Input() modo: 'CLIENTE' | 'GESTION' = 'CLIENTE';
+  @Input() compact = false;
+  @Input() usarCarrito = false;
+  @Input() clienteInicialId?: string;
   readonly service = inject(OlitrackService);
   readonly abierto = signal(false); readonly reservas = signal<ReservacionPedido[]>([]);
   readonly seleccion = signal<Record<string, number>>({}); readonly error = signal(''); readonly guardando = signal(false);
@@ -66,7 +78,16 @@ export class ReservacionPedidoComponent {
     const part = (type: string) => parts.find(item => item.type === type)?.value ?? '';
     return `${part('year')}-${part('month')}-${part('day')}`;
   }
-  async toggle(): Promise<void> { this.abierto.update(v => !v); if (this.abierto()) { if (this.modo === 'GESTION' && !this.service.clientes().length) await this.service.reloadClientes(); if (!this.service.productos().length) await this.service.reloadProductos(this.modo === 'GESTION'); await this.cargar(); } }
+  async toggle(): Promise<void> {
+    this.abierto.update(v => !v);
+    if (this.abierto()) {
+      this.clienteId = this.clienteInicialId ?? this.clienteId;
+      if (this.usarCarrito) this.seleccion.set(Object.fromEntries(this.service.cart().map(item => [item.producto.id, item.cantidad])));
+      if (this.modo === 'GESTION' && !this.service.clientes().length) await this.service.reloadClientes();
+      if (!this.usarCarrito && !this.service.productos().length) await this.service.reloadProductos(this.modo === 'GESTION');
+      await this.cargar();
+    }
+  }
   async cargar(): Promise<void> { try { this.reservas.set(await this.service.listarReservacionesPedido(this.modo === 'CLIENTE')); } catch { this.error.set('No se pudieron cargar las reservaciones.'); } }
   seleccionar(id: string, marcada: boolean): void { this.seleccion.update(x => { const next = { ...x }; if (marcada) next[id] = 1; else delete next[id]; return next; }); }
   cantidad(id: string, value: unknown): void { const n = Number(value); this.seleccion.update(x => ({ ...x, [id]: Number.isInteger(n) && n > 0 ? n : 0 })); }
@@ -74,7 +95,15 @@ export class ReservacionPedidoComponent {
     this.error.set('');
     if (this.modo === 'GESTION' && !this.clienteId) { this.error.set('Selecciona un cliente.'); return; }
     if (!this.fecha || !this.hora) { this.error.set('Selecciona la fecha y hora de entrega.'); return; }
-    const productos = Object.entries(this.seleccion()).map(([productoId, cantidad]) => ({ productoId, cantidad }));
+    const configuracion = this.service.companyConfig();
+    const instante = new Date(`${this.fecha}T${this.hora}:00-05:00`);
+    if (!Number.isFinite(instante.getTime()) || instante.getTime() <= Date.now()) { this.error.set('La fecha y hora deben ser futuras en Ayacucho.'); return; }
+    if (configuracion.validarHorarioAtencion && !this.dentroHorario(configuracion, this.fecha, this.hora)) {
+      this.error.set('La fecha u hora elegidas están fuera del horario de atención.'); return;
+    }
+    const productos = this.usarCarrito
+      ? this.service.cart().map(item => ({ productoId: item.producto.id, cantidad: item.cantidad }))
+      : Object.entries(this.seleccion()).map(([productoId, cantidad]) => ({ productoId, cantidad }));
     if (!productos.length || productos.some(p => !Number.isInteger(p.cantidad) || p.cantidad <= 0)) { this.error.set('Selecciona productos con cantidades enteras mayores que cero.'); return; }
     this.guardando.set(true);
     try {
@@ -86,6 +115,21 @@ export class ReservacionPedidoComponent {
   async cancelar(reserva: ReservacionPedido): Promise<void> {
     try { await this.service.cancelarReservacionPedido(reserva.id); await this.cargar(); }
     catch (e: any) { this.error.set(this.service.mensajeError(e, 'No se pudo cancelar la reservaci?n o su pedido asociado.')); }
+  }
+  private dentroHorario(config: { validarHorarioAtencion?: boolean; horarioApertura?: string; horarioCierre?: string; diasAtencion?: string }, fecha: string, hora: string): boolean {
+    const weekday = new Intl.DateTimeFormat('es-PE', { timeZone: 'America/Lima', weekday: 'long' }).format(new Date(`${fecha}T12:00:00-05:00`));
+    const normalizar = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const dias: string[] = normalizar(config.diasAtencion ?? '').match(/lunes|martes|miercoles|jueves|viernes|sabado|domingo/g) ?? [];
+    const diaActual = normalizar(weekday);
+    let atendido = dias.includes(diaActual);
+    if (!atendido && /\b(a|hasta)\b/.test(normalizar(config.diasAtencion ?? '')) && dias.length === 2) {
+      const orden = ['lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo'];
+      const desde = orden.indexOf(dias[0]), hasta = orden.indexOf(dias[1]), actual = orden.indexOf(diaActual);
+      atendido = desde >= 0 && hasta >= 0 && actual >= 0 && (desde <= hasta ? actual >= desde && actual <= hasta : actual >= desde || actual <= hasta);
+    }
+    const apertura = config.horarioApertura ?? '00:00', cierre = config.horarioCierre ?? '23:59';
+    const dentroHora = apertura <= cierre ? hora >= apertura && hora <= cierre : hora >= apertura || hora <= cierre;
+    return atendido && dentroHora;
   }
   private nuevaClave(): string { return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`; }
 }

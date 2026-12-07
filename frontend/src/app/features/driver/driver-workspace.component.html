@@ -1,7 +1,7 @@
 
     <app-navbar />
 
-    <div class="max-w-7xl mx-auto p-4 space-y-6">
+    <div class="max-w-7xl mx-auto w-full min-w-0 overflow-x-clip p-4 space-y-6">
       @if (borradores.borradores().length) {
         <section class="space-y-2 rounded-2xl border bg-white p-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -22,20 +22,7 @@
         </section>
       }
 
-      <section class="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm" aria-label="Notificaciones">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div><h2 class="font-black text-slate-900">Notificaciones</h2><p class="text-xs text-slate-500">Avisos de pedidos asignados a tu cuenta.</p></div>
-          @if (!sonidoNotificacionesActivo()) {
-            <button type="button" (click)="activarSonidoNotificaciones()" class="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-800">Activar sonido</button>
-          } @else { <span class="text-xs font-semibold text-emerald-700">Sonido activado</span> }
-        </div>
-        @for (aviso of service.notificaciones(); track aviso.id) {
-          <article class="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3" [class.bg-blue-50]="!aviso.leida">
-            <div><p class="text-sm font-bold text-slate-900">{{ aviso.titulo }}</p><p class="text-xs text-slate-600">{{ aviso.mensaje }}</p><p class="mt-1 text-[11px] text-slate-400">{{ aviso.creadoEn | date:'dd/MM/yyyy HH:mm' }}</p></div>
-            @if (aviso.pedidoId) { <button type="button" (click)="abrirAvisoPedido(aviso)" class="rounded-lg px-3 py-2 text-xs font-bold text-blue-700 underline">Ver pedido</button> }
-          </article>
-        } @empty { <p class="text-sm text-slate-500">No tienes notificaciones.</p> }
-      </section>
+
 
       <!-- ================================= -->
       <!-- PERFIL DEL REPARTIDOR -->
@@ -118,6 +105,10 @@
             </span>
           }
 
+
+          @if (!sonidoNotificacionesActivo()) {
+            <button type="button" (click)="activarSonidoNotificaciones()" class="px-3 py-2 rounded-xl border border-blue-200 bg-white text-slate-900 font-bold text-xs shadow-md">Activar sonido</button>
+          } @else { <span class="rounded-xl bg-white/15 px-3 py-2 text-xs font-semibold text-blue-50">Sonido activado</span> }
 
           <button
             type="button"
@@ -270,7 +261,7 @@
                 {{ p.direccionEntrega }}
               </p>
 
-              @if (p.modalidadReparto === 'MULTIPLE' && entregaParcial(p); as miEntrega) {
+              @if (entregaParcial(p); as miEntrega) {
                 <div class="w-full rounded-xl border border-blue-200 bg-blue-50 p-3">
                   <p class="text-xs font-black uppercase tracking-wide text-blue-700">Tu entrega · {{ miEntrega.estado }}</p>
                   @for (linea of miEntrega.productos; track linea.productoId) {

@@ -51,19 +51,13 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
   );
 
   readonly selectedMetodo = signal<MetodoPago>('YAPE');
-  readonly cantidadesCatalogo = signal<Record<string, number>>({});
 
   errorPerfil = '';
   errorCheckout = '';
   errorComprobante = '';
 
-  cantidadProducto(productoId: string): number { return this.cantidadesCatalogo()[productoId] ?? 1; }
-  cambiarCantidadProducto(productoId: string, valor: unknown): void {
-    const numero = Number(valor);
-    this.cantidadesCatalogo.update(actual => ({ ...actual, [productoId]: Number.isInteger(numero) && numero > 0 ? numero : 1 }));
-  }
   agregarCantidad(producto: import('../../core/models/olitrack.models').Producto): void {
-    this.service.addToCart(producto, this.cantidadProducto(producto.id));
+    this.service.addToCart(producto, 1);
   }
 
   checkoutDireccion = '';
