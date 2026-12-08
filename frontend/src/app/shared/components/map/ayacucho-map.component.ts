@@ -25,7 +25,8 @@ import {
   Cliente,
   Pedido,
   Repartidor,
-  Usuario
+  Usuario,
+  Ubicacion
 } from '../../../core/models/olitrack.models';
 import { CentroMapa } from './ayacucho-map.models';
 
@@ -56,6 +57,8 @@ interface RutaPedidoEnSeguimiento {
   origenDeseado?: { latitud: number; longitud: number };
   destinoDeseado?: { latitud: number; longitud: number };
   solicitadoEn: number;
+  gpsDeseadoEn?: number;
+  gpsSolicitadoEn?: number;
   enCurso: boolean;
   solicitudId: number;
   generacion: number;
@@ -104,6 +107,9 @@ export class AyacuchoMapComponent {
   readonly showRepartidores = input(true);
 
   readonly showAlmacen = input(true);
+
+  readonly mostrarControlPosicion = input(false);
+  readonly centrarMiPosicion = output<void>();
 
   readonly showLegend = input(true);
 
@@ -362,6 +368,21 @@ private async initMap(): Promise<void> {
       zoom: 14,
       zoomControl: true
     });
+
+    if (this.mostrarControlPosicion()) {
+      const control = new L.Control({ position: 'topleft' });
+      control.onAdd = () => {
+        const contenedor = L.DomUtil.create('div', 'leaflet-bar');
+        L.DomEvent.disableClickPropagation(contenedor);
+        L.DomEvent.disableScrollPropagation(contenedor);
+        const boton = L.DomUtil.create('button', 'bg-white px-2 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100', contenedor);
+        boton.type = 'button';
+        boton.textContent = 'Centrar mi posición';
+        L.DomEvent.on(boton, 'click', () => this.centrarMiPosicion.emit());
+        return contenedor;
+      };
+      control.addTo(this.map);
+    }
 
     L.tileLayer(
       'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -724,7 +745,7 @@ private async initMap(): Promise<void> {
       pedido.modalidadReparto !== 'MULTIPLE' && !!pedido.repartidorId &&
       ['PENDIENTE', 'CONFIRMADO', 'EN_PREPARACION', 'EN_CAMINO'].includes(pedido.estado)
     );
-    const tasks: Array<{ pedido: typeof pedidosIndividuales[number]; key: string; partialId?: string; origin?: { latitud: number; longitud: number } }> = [];
+    const tasks: Array<{ pedido: typeof pedidosIndividuales[number]; key: string; partialId?: string; origin?: Ubicacion }> = [];
     for (const { pedido, entrega } of entregasParciales) {
       tasks.push({ pedido, key: `entrega:${entrega.id}`, partialId: entrega.id, origin: entrega.ubicacionRepartidor });
     }
@@ -807,11 +828,16 @@ private async initMap(): Promise<void> {
           currentDestination.longitud
         ) >= 5;
 
-      if (originChanged || destinationChanged) {
+      const gpsEn = origen.actualizadoEn ? new Date(origen.actualizadoEn).getTime() : 0;
+      const gpsRecuperado = state.solicitadoEn - (state.gpsSolicitadoEn ?? 0) > 10 * 60_000
+        && gpsEn >= state.solicitadoEn;
+
+      if (originChanged || destinationChanged || gpsRecuperado) {
         state.origenDeseado = currentOrigin;
         state.destinoDeseado = currentDestination;
+        state.gpsDeseadoEn = gpsEn;
         state.pendiente = true;
-        state.ruta = null;
+        if (destinationChanged) state.ruta = null;
         state.error = undefined;
         if (state.enCurso) state.generacion++;
       }
@@ -827,7 +853,7 @@ private async initMap(): Promise<void> {
       if (this.solicitudesRutaActiva >= this.maxSolicitudesRutaActiva) break;
       if (!state.pendiente || state.enCurso) continue;
 
-      const disponibleEn = state.solicitadoEn
+      const disponibleEn = state.solicitadoEn && state.ruta
         ? state.solicitadoEn + 30_000
         : Date.now();
       if (disponibleEn > Date.now()) {
@@ -841,6 +867,7 @@ private async initMap(): Promise<void> {
       state.enCurso = true;
       state.solicitadoEn = Date.now();
       state.origenSolicitado = state.origenDeseado;
+      state.gpsSolicitadoEn = state.gpsDeseadoEn;
       state.destinoSolicitado = state.destinoDeseado;
       const solicitudId = ++state.generacion;
       state.solicitudId = solicitudId;
@@ -858,7 +885,6 @@ private async initMap(): Promise<void> {
             return;
           }
           if (route.estado !== 'OK' || route.geometria.length < 2) {
-            state.ruta = null;
             state.error = 'Ruta vial no disponible.';
             return;
           }
@@ -872,7 +898,6 @@ private async initMap(): Promise<void> {
           ) {
             return;
           }
-          state.ruta = null;
           state.error = this.mensajeError(error);
         })
         .finally(() => {
@@ -1247,6 +1272,11 @@ private async initMap(): Promise<void> {
         14
       );
     }
+  }
+
+  centrarPosicion(posicion: { latitud: number; longitud: number }): void {
+    if (!this.map || !this.isValidCoordinate(posicion.latitud, posicion.longitud)) return;
+    this.map.setView([posicion.latitud, posicion.longitud], Math.max(17, this.map.getZoom()), { animate: false });
   }
 
   fitAllPoints(): void {

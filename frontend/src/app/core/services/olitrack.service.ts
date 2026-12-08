@@ -17,6 +17,12 @@ import { AuthService } from './auth.service';
 import type { ProductoRequest } from '../models/producto.models';
 export type { ProductoRequest } from '../models/producto.models';
 
+export interface ClienteVentaLibre {
+  id: string;
+  nombre: string;
+  distanciaKm?: number | null;
+}
+
 export interface ReservacionPedido {
   id: string; clienteId: string; fechaEntrega: string; horaEntrega: string; zonaHoraria: string;
   direccionEntrega?: string; distritoEntrega?: string;
@@ -1005,10 +1011,16 @@ export class OlitrackService {
     return this.post<any>(`/vehiculos/${encodeURIComponent(vehiculoId)}/stock/devolucion`, request);
   }
 
+  clientesVentaLibre(buscar: string, usarGps: boolean): Promise<ClienteVentaLibre[]> {
+    const parametros = new URLSearchParams({ buscar, usarGps: String(usarGps) });
+    return this.get<ClienteVentaLibre[]>(`/ventas-libres/clientes-elegibles?${parametros}`);
+  }
+
   async crearVentaLibre(request: {
     operacionId?: string;
     productoId: string;
     cantidad: number;
+    clienteId?: string;
     referenciaComprador?: string;
     metodoPago: 'EFECTIVO' | 'YAPE' | 'PLIN' | 'TRANSFERENCIA';
     ubicacionVenta?: {

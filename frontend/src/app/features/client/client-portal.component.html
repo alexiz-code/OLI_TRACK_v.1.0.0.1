@@ -797,6 +797,19 @@
                 />
               </div>
 
+              <label class="block font-bold text-slate-700">Distrito habitual de entrega
+                <select name="profileDistrito" [(ngModel)]="profileDistrito"
+                  class="mt-1 w-full rounded-xl border px-3 py-2">
+                  <option value="">Sin distrito guardado</option>
+                  @if (profileDistrito && !distritosDisponibles().includes(profileDistrito)) {
+                    <option [value]="profileDistrito">{{ profileDistrito }} (no habilitado)</option>
+                  }
+                  @for (distrito of distritosDisponibles(); track distrito) {
+                    <option [value]="distrito">{{ distrito }}</option>
+                  }
+                </select>
+              </label>
+
               <div>
                 <label
                   for="profileReferencia"

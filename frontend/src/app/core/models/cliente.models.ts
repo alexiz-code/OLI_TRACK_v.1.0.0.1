@@ -9,6 +9,7 @@ export interface DireccionGuardada {
 }
 
 export interface Cliente {
+  distritoEntrega?: string | null;
   id: string;
   usuarioId: string;
   nombreNegocio: string;
@@ -31,6 +32,7 @@ export interface ClienteCrearRequest {
 }
 
 export interface ClienteActualizarRequest {
+  distritoEntrega?: string | null;
   nombreNegocio: string;
   direccion: string;
   referencia?: string;

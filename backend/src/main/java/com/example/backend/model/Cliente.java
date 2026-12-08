@@ -30,6 +30,7 @@ public class Cliente implements EntidadFirestore {
 
     private String nombreNegocio;
     private String direccion;
+    private String distritoEntrega;
     private String referencia;
     private String fotoNegocioStoragePath;
 

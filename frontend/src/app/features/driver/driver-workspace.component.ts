@@ -11,7 +11,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
 
-import { OlitrackService } from '../../core/services/olitrack.service';
+import { OlitrackService, type ClienteVentaLibre } from '../../core/services/olitrack.service';
 import { BorradoresRepartoService } from './borradores-reparto.service';
 
 import { NavbarComponent } from '../../shared/components/navbar/navbar.component';
@@ -22,7 +22,8 @@ import {
   Cliente,
   Pedido,
   TipoIncidencia,
-  EstadoRepartidor
+  EstadoRepartidor,
+  Ubicacion
 } from '../../core/models/olitrack.models';
 
 @Component({
@@ -129,6 +130,16 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
   readonly productoVentaId = signal('');
   readonly cantidadVenta = signal(1);
   readonly referenciaComprador = signal('');
+  readonly venderACliente = signal(false);
+  readonly clienteVenta = signal<ClienteVentaLibre | null>(null);
+  readonly sugerenciaVenta = signal<ClienteVentaLibre | null>(null);
+  readonly clientesVenta = signal<ClienteVentaLibre[]>([]);
+  readonly cargandoClientesVenta = signal(false);
+  readonly errorClientesVenta = signal('');
+  buscarClienteVenta = '';
+  private consultaClientesVenta = 0;
+  readonly centrandoPosicion = signal(false);
+  readonly mensajePosicion = signal('');
   readonly metodoPagoVenta = signal<'EFECTIVO' | 'YAPE' | 'PLIN' | 'TRANSFERENCIA'>('EFECTIVO');
   readonly errorVenta = signal('');
   readonly operacionVentaId = signal('');
@@ -297,12 +308,46 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
     this.productoVentaId.set(primeroDisponible?.productoId ?? '');
     this.cantidadVenta.set(1);
     this.referenciaComprador.set('');
+    this.cambiarDestinoVenta(false);
     this.errorVenta.set('');
     this.operacionVentaId.set(globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`);
     this.mostrarVentaLibre.set(true);
   }
 
+  cambiarDestinoVenta(registrado: boolean): void {
+    ++this.consultaClientesVenta;
+    this.venderACliente.set(registrado);
+    this.clienteVenta.set(null);
+    this.sugerenciaVenta.set(null);
+    this.clientesVenta.set([]);
+    this.errorClientesVenta.set('');
+    this.cargandoClientesVenta.set(false);
+    this.buscarClienteVenta = '';
+    if (registrado) void this.consultarClientesVenta(true);
+  }
+
+  async consultarClientesVenta(sugerir = false): Promise<void> {
+    const consulta = ++this.consultaClientesVenta;
+    this.errorClientesVenta.set('');
+    this.cargandoClientesVenta.set(true);
+    try {
+      const permiso = await navigator.permissions?.query({ name: 'geolocation' }).catch(() => undefined);
+      const clientes = await this.service.clientesVentaLibre(
+        sugerir ? '' : this.buscarClienteVenta.trim(), permiso?.state !== 'denied');
+      if (consulta !== this.consultaClientesVenta) return;
+      this.clientesVenta.set(clientes);
+      if (sugerir) this.sugerenciaVenta.set(clientes.find(cliente => cliente.distanciaKm != null) ?? null);
+    } catch (error) {
+      if (consulta === this.consultaClientesVenta) {
+        this.errorClientesVenta.set(this.service.mensajeError(error, 'No se pudieron consultar los clientes.'));
+      }
+    } finally {
+      if (consulta === this.consultaClientesVenta) this.cargandoClientesVenta.set(false);
+    }
+  }
+
   async confirmarVentaLibre(): Promise<void> {
+    if (this.guardandoVenta() || (this.venderACliente() && !this.clienteVenta())) return;
     const productoId = this.productoVentaId();
     const cantidad = Math.floor(Number(this.cantidadVenta()) || 0);
     if (!productoId || cantidad < 1 || cantidad > this.disponibleProducto(productoId)) {
@@ -316,7 +361,8 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
         productoId,
         cantidad,
         operacionId: this.operacionVentaId(),
-        referenciaComprador: this.referenciaComprador().trim() || undefined,
+        clienteId: this.venderACliente() ? this.clienteVenta()?.id : undefined,
+        referenciaComprador: this.venderACliente() ? undefined : this.referenciaComprador().trim() || undefined,
         metodoPago: this.metodoPagoVenta()
       });
       this.mostrarVentaLibre.set(false);
@@ -572,20 +618,42 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
   }
 
 
-  async actualizarMiPosicion(notificar = true): Promise<void> {
-
-    const perfil = this.service.repartidorProfile();
-    if (!perfil) {
+  async centrarMiPosicion(mapa: AyacuchoMapComponent): Promise<void> {
+    if (this.centrandoPosicion()) return;
+    this.mensajePosicion.set('');
+    const posicion = this.service.repartidorProfile()?.ubicacionActual;
+    const edad = posicion?.actualizadoEn ? Date.now() - new Date(posicion.actualizadoEn).getTime() : Infinity;
+    if (posicion && Math.abs(posicion.latitud) <= 90 && Math.abs(posicion.longitud) <= 180
+      && edad >= -60_000 && edad <= 10 * 60_000) {
+      mapa.centrarPosicion(posicion);
       return;
     }
 
+    this.centrandoPosicion.set(true);
+    try {
+      const nueva = await this.actualizarMiPosicion(false, true);
+      if (nueva) mapa.centrarPosicion(nueva);
+      else this.mensajePosicion.set('No se pudo obtener tu ubicación. Revisa el permiso de GPS.');
+    } finally {
+      this.centrandoPosicion.set(false);
+    }
+  }
+
+  async actualizarMiPosicion(notificar = true, soloCentrar = false): Promise<Ubicacion | undefined> {
+
+    const perfil = this.service.repartidorProfile();
+    if (!perfil) {
+      return undefined;
+    }
+
     if (!navigator.geolocation) {
+      if (soloCentrar) return undefined;
       this.service.triggerToast(
         'WARNING',
         'GPS no disponible',
         'Este navegador no soporta geolocalización; no se podrá calcular el repartidor más cercano.'
       );
-      return;
+      return undefined;
     }
 
     try {
@@ -602,8 +670,10 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
         posicion.coords.latitude,
         posicion.coords.longitude
       );
-      await this.service.reloadRepartidorProfile();
-      await this.service.reloadMisEntregas();
+      if (!soloCentrar) {
+        await this.service.reloadRepartidorProfile();
+        await this.service.reloadMisEntregas();
+      }
 
       if (notificar) {
         this.service.triggerToast(
@@ -612,13 +682,16 @@ export class DriverWorkspaceComponent implements OnInit, OnDestroy {
           'Tu ubicación quedó disponible para asignarte pedidos cercanos.'
         );
       }
+      return { latitud: posicion.coords.latitude, longitud: posicion.coords.longitude };
     } catch (error) {
+      if (soloCentrar) return undefined;
       console.error('No se pudo actualizar la ubicación GPS:', error);
       this.service.triggerToast(
         'WARNING',
         'Ubicación no disponible',
         'Permite el acceso al GPS del navegador para que el sistema pueda asignarte automáticamente el repartidor más cercano.'
       );
+      return undefined;
     }
   }
 

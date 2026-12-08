@@ -94,7 +94,8 @@ public class EntityMapper {
                 model.getCreadoEn(),
                 toDireccionesDTO(model.getDireccionesAdicionales()),
                 null,
-                null
+                null,
+                model.getDistritoEntrega()
         );
         if (model.getFotoNegocioStoragePath() != null
                 && !model.getFotoNegocioStoragePath().isBlank()) {

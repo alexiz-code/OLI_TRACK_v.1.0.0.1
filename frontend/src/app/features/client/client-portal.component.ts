@@ -66,6 +66,7 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
 
   profileNombreNegocio = '';
   profileDireccion = '';
+  profileDistrito = '';
   profileReferencia = '';
 
   latitudPerfil: number | null = null;
@@ -146,6 +147,7 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
         this.checkoutDireccion = perfil.direccion;
         this.profileNombreNegocio = perfil.nombreNegocio;
         this.profileDireccion = perfil.direccion;
+        this.profileDistrito = perfil.distritoEntrega ?? '';
         this.profileReferencia = perfil.referencia ?? '';
 
         this.latitudPerfil = perfil.ubicacion?.latitud ?? null;
@@ -319,6 +321,7 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
         this.checkoutDireccion = perfil.direccion;
         this.profileNombreNegocio = perfil.nombreNegocio;
         this.profileDireccion = perfil.direccion;
+        this.profileDistrito = perfil.distritoEntrega ?? '';
         this.profileReferencia = perfil.referencia ?? '';
         this.latitudPerfil = perfil.ubicacion?.latitud ?? null;
         this.longitudPerfil = perfil.ubicacion?.longitud ?? null;
@@ -551,6 +554,7 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
       await this.service.updateClienteProfile({
         nombreNegocio: this.profileNombreNegocio.trim(),
         direccion: this.profileDireccion.trim(),
+        distritoEntrega: this.profileDistrito,
         referencia: this.profileReferencia.trim() || undefined
       });
 
@@ -562,6 +566,7 @@ export class ClientPortalComponent implements OnInit, OnDestroy {
         this.checkoutDireccion = perfil.direccion;
         this.profileNombreNegocio = perfil.nombreNegocio;
         this.profileDireccion = perfil.direccion;
+        this.profileDistrito = perfil.distritoEntrega ?? '';
         this.profileReferencia = perfil.referencia ?? '';
       }
 

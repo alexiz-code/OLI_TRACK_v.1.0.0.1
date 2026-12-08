@@ -305,6 +305,10 @@ public class ClienteService {
                 .flatMap(cliente -> {
                     cliente.setNombreNegocio(request.getNombreNegocio());
                     cliente.setDireccion(request.getDireccion());
+                    if (request.getDistritoEntrega() != null) {
+                        String distrito = request.getDistritoEntrega().trim();
+                        cliente.setDistritoEntrega(distrito.isEmpty() ? null : distrito);
+                    }
                     if (StringUtils.hasText(request.getReferencia())) {
                         cliente.setReferencia(request.getReferencia());
                     }

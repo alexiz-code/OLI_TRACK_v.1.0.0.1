@@ -1,6 +1,10 @@
 package com.example.backend.repository;
 
+import com.example.backend.exception.ApiException;
+import com.example.backend.model.EstadoOperativoVehiculo;
 import com.example.backend.model.InventarioVehiculo;
+import com.example.backend.model.Vehiculo;
+import org.springframework.http.HttpStatus;
 import com.example.backend.model.MovimientoInventarioVehiculo;
 import com.example.backend.model.TipoMovimientoVehiculo;
 import com.example.backend.model.Kardex;
@@ -26,6 +30,13 @@ public class VentaLibreRepository extends FirestoreRepository<VentaLibre> {
         this.firestore = firestore;
     }
 
+    public VentaLibre verificarReintento(VentaLibre venta, String uid) {
+        if (venta == null || !uid.equals(venta.getUsuarioResponsableId())) {
+            throw new ApiException(HttpStatus.CONFLICT, "El identificador de operación no está disponible.");
+        }
+        return venta;
+    }
+
     public Mono<VentaLibre> registrarVenta(
             String operacionId,
             VentaLibre venta,
@@ -46,7 +57,22 @@ public class VentaLibreRepository extends FirestoreRepository<VentaLibre> {
                 if (!ventaExistente.exists()) {
                     throw new IllegalStateException("La operación de venta ya existe, pero falta su comprobante.");
                 }
-                return ventaExistente.toObject(VentaLibre.class);
+                return verificarReintento(ventaExistente.toObject(VentaLibre.class), venta.getUsuarioResponsableId());
+            }
+            Vehiculo vehiculo = transaction.get(firestore.collection(Colecciones.VEHICULOS).document(vehiculoId))
+                    .get().toObject(Vehiculo.class);
+            if (vehiculo == null || !vehiculo.isActivo()
+                    || !venta.getRepartidorId().equals(vehiculo.getRepartidorId())
+                    || !EstadoOperativoVehiculo.permiteAsignacion(vehiculo.getEstadoOperativo())) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "El vehículo ya no está habilitado para esta venta.");
+            }
+            if (venta.getClienteId() != null) {
+                var clienteActual = transaction.get(firestore.collection(Colecciones.CLIENTES)
+                        .document(venta.getClienteId())).get();
+                if (!Boolean.TRUE.equals(clienteActual.getBoolean("activo"))) {
+                    throw new ApiException(HttpStatus.FORBIDDEN, "El cliente no está autorizado para esta venta.");
+                }
+                venta.setReferenciaComprador(clienteActual.getString("nombreNegocio"));
             }
             com.google.cloud.firestore.QuerySnapshot inventariosVehiculo = transaction.get(
                     firestore.collection(Colecciones.INVENTARIO_VEHICULOS).whereEqualTo("vehiculoId", vehiculoId)).get();

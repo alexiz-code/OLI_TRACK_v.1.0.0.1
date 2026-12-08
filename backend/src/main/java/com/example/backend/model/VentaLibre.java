@@ -16,6 +16,7 @@ public class VentaLibre implements EntidadFirestore {
     @DocumentId
     private String id;
     private String operacionId;
+    private String clienteId;
     private String referenciaComprador;
     private String vehiculoId;
     private String repartidorId;

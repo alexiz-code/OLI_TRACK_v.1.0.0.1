@@ -42,6 +42,8 @@ public class ClienteDTO {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class ActualizarRequest {
+        @jakarta.validation.constraints.Size(max = 120)
+        private String distritoEntrega;
 
         @NotBlank(message = "El nombre del negocio es obligatorio")
         @Size(max = 150, message = "El nombre del negocio no debe superar 150 caracteres")
@@ -100,5 +102,6 @@ public class ClienteDTO {
         private List<DireccionDTO> direccionesAdicionales;
         private Date ultimoPedidoEn;
         private String fotoNegocioUrl;
+        private String distritoEntrega;
     }
 }

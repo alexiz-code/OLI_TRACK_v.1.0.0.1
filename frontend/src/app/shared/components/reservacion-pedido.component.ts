@@ -1,4 +1,4 @@
-import { Component, Input, inject, signal } from '@angular/core';
+import { Component, Input, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { OlitrackService, ReservacionPedido } from '../../core/services/olitrack.service';
 
@@ -28,24 +28,41 @@ import { OlitrackService, ReservacionPedido } from '../../core/services/olitrack
               <label class="text-sm font-semibold">Hora de entrega<input type="time" [(ngModel)]="hora" [min]="fecha === hoy ? horaMinima : null" name="horaReservacion" class="mt-1 w-full rounded-lg border border-slate-300 p-2" /></label>
             </div>
             <p class="text-xs text-slate-500">Hora local de Ayacucho (America/Lima). Solo se permiten horarios futuros y de atención.</p>
-            @if (usarCarrito) {
-              <div class="max-h-72 space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-2">
-                @for (item of service.cart(); track item.producto.id) { <div class="flex justify-between gap-2 rounded-lg bg-slate-50 p-2 text-sm"><span>{{ item.producto.nombre }}</span><b>{{ item.cantidad }}</b></div> }
-                @if (!service.cart().length) { <p class="p-2 text-sm text-slate-500">Agrega productos al carrito para reservar.</p> }
-              </div>
-            } @else {
-            <div class="max-h-72 space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-2">
-              @for (producto of service.productos().filter(p => p.activo); track producto.id) {
-                <div class="flex items-center gap-2 rounded-lg bg-slate-50 p-2">
-                  <input type="checkbox" [checked]="!!seleccion()[producto.id]" (change)="seleccionar(producto.id, $any($event.target).checked)" [attr.aria-label]="'Incluir ' + producto.nombre" />
-                  <span class="min-w-0 flex-1 text-sm font-semibold">{{ producto.nombre }} <small class="font-normal text-slate-500">{{ producto.disponible === false ? '· Agotado' : '' }}</small></span>
-                  @if (seleccion()[producto.id]) {<input type="number" min="1" step="1" [ngModel]="seleccion()[producto.id]" (ngModelChange)="cantidad(producto.id, $event)" [name]="'reservacion-' + producto.id" class="w-24 rounded-lg border border-slate-300 p-2" aria-label="Cantidad" />}
-                </div>
+            <div class="grid gap-2 sm:grid-cols-2">
+              @for (producto of productosActivos(); track producto.id) {
+                <article class="flex min-w-0 gap-3 rounded-xl border p-3"
+                  [class.border-violet-500]="cantidad(producto.id) > 0"
+                  [class.bg-violet-50]="cantidad(producto.id) > 0"
+                  [class.border-slate-200]="cantidad(producto.id) === 0">
+                  @if (producto.imagenUrl) {
+                    <img [src]="producto.imagenUrl" [alt]="producto.nombre" class="h-14 w-14 shrink-0 rounded-lg object-cover" />
+                  } @else {
+                    <div class="grid h-14 w-14 shrink-0 place-items-center rounded-lg bg-slate-100 text-xs text-slate-500">Sin foto</div>
+                  }
+                  <div class="min-w-0">
+                    <h4 class="break-words text-sm font-bold text-slate-800">{{ producto.nombre }}</h4>
+                    <p class="text-xs text-slate-500">{{ producto.pesoUnitarioKg ? producto.pesoUnitarioKg + ' kg' : producto.unidadMedida }}</p>
+                    <p class="text-sm font-black text-blue-700">S/. {{ producto.precioUnitario.toFixed(2) }}</p>
+                    <div class="mt-2 flex items-center gap-1">
+                      <button type="button" (click)="fijarCantidad(producto.id, cantidad(producto.id) - 1)"
+                        [disabled]="!cantidad(producto.id)" [attr.aria-label]="'Quitar una unidad de ' + producto.nombre"
+                        class="h-9 w-8 rounded-lg border border-slate-300 font-bold disabled:opacity-40">−</button>
+                      <input type="number" min="0" step="1" [ngModel]="cantidad(producto.id)"
+                        (ngModelChange)="fijarCantidad(producto.id, $event)" [name]="'reservacion-' + producto.id"
+                        [attr.aria-label]="'Cantidad para reservar de ' + producto.nombre"
+                        class="h-9 w-12 min-w-0 rounded-lg border border-slate-300 text-center text-base" />
+                      <button type="button" (click)="fijarCantidad(producto.id, cantidad(producto.id) + 1)"
+                        [attr.aria-label]="'Añadir una unidad de ' + producto.nombre"
+                        class="h-9 w-8 rounded-lg border border-slate-300 font-bold">+</button>
+                    </div>
+                  </div>
+                </article>
+              } @empty {
+                <p class="text-sm text-slate-500">No hay productos activos disponibles.</p>
               }
             </div>
-            }
             @if (error()) {<p role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-700">{{ error() }}</p>}
-            <button type="button" (click)="guardar()" [disabled]="guardando() || (usarCarrito && !service.cart().length)" class="rounded-xl bg-violet-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">{{ guardando() ? 'Guardando…' : 'Guardar reservación' }}</button>
+            <button type="button" (click)="guardar()" [disabled]="guardando()" class="rounded-xl bg-violet-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">{{ guardando() ? 'Guardando…' : 'Guardar reservación' }}</button>
           </div>
           <div><h3 class="mb-2 font-bold text-slate-800">Reservaciones registradas</h3><button type="button" (click)="cargar()" class="mb-2 text-sm font-semibold text-violet-700">Actualizar</button>
             <div class="max-h-[28rem] space-y-2 overflow-y-auto">@for (reserva of reservas(); track reserva.id) {<article class="rounded-xl border border-slate-200 p-3 text-sm"><div class="flex justify-between gap-2"><b>{{ reserva.fechaEntrega }} · {{ reserva.horaEntrega }}</b><span class="rounded-full bg-violet-100 px-2 py-0.5 text-xs font-bold text-violet-800">{{ reserva.estado }}</span></div>@if (modo !== 'CLIENTE') {<p class="text-xs text-slate-500">{{ service.nombreClienteVisible(reserva.clienteId) }}</p>}
@@ -66,6 +83,7 @@ export class ReservacionPedidoComponent {
   readonly service = inject(OlitrackService);
   readonly abierto = signal(false); readonly reservas = signal<ReservacionPedido[]>([]);
   readonly seleccion = signal<Record<string, number>>({}); readonly error = signal(''); readonly guardando = signal(false);
+  readonly productosActivos = computed(() => this.service.productos().filter(producto => producto.activo));
   get hoy(): string { return this.fechaLima(new Date()); }
   get horaMinima(): string {
     const ahora = new Date();
@@ -84,10 +102,10 @@ export class ReservacionPedidoComponent {
     this.abierto.update(v => !v);
     if (this.abierto()) {
       this.clienteId = this.clienteInicialId ?? this.clienteId;
+      this.seleccion.set(this.usarCarrito ? Object.fromEntries(this.service.cart().map(item => [item.producto.id, item.cantidad])) : {});
       try { await this.service.reloadZonas(); } catch { /* The district list can be refreshed after a transient failure. */ }
-      if (this.usarCarrito) this.seleccion.set(Object.fromEntries(this.service.cart().map(item => [item.producto.id, item.cantidad])));
       if (this.modo === 'GESTION' && !this.service.clientes().length) await this.service.reloadClientes();
-      if (!this.usarCarrito && !this.service.productos().length) await this.service.reloadProductos(this.modo === 'GESTION');
+      if (!this.service.productos().length) await this.service.reloadProductos(this.modo === 'GESTION');
       if (this.modo === 'CLIENTE') {
         this.direccionEntrega = this.service.clienteProfile()?.direccion ?? '';
       } else if (this.clienteId) {
@@ -98,8 +116,18 @@ export class ReservacionPedidoComponent {
     }
   }
   async cargar(): Promise<void> { try { this.reservas.set(await this.service.listarReservacionesPedido(this.modo === 'CLIENTE')); } catch { this.error.set('No se pudieron cargar las reservaciones.'); } }
-  seleccionar(id: string, marcada: boolean): void { this.seleccion.update(x => { const next = { ...x }; if (marcada) next[id] = 1; else delete next[id]; return next; }); }
-  cantidad(id: string, value: unknown): void { const n = Number(value); this.seleccion.update(x => ({ ...x, [id]: Number.isInteger(n) && n > 0 ? n : 0 })); }
+  cantidad(id: string): number { return this.seleccion()[id] ?? 0; }
+
+  fijarCantidad(id: string, value: unknown): void {
+    const cantidad = Number(value);
+    this.seleccion.update(actual => {
+      const siguiente = { ...actual };
+      if (Number.isSafeInteger(cantidad) && cantidad > 0) siguiente[id] = cantidad;
+      else delete siguiente[id];
+      return siguiente;
+    });
+  }
+
   async guardar(): Promise<void> {
     this.error.set('');
     if (this.modo === 'GESTION' && !this.clienteId) { this.error.set('Selecciona un cliente.'); return; }
@@ -112,9 +140,9 @@ export class ReservacionPedidoComponent {
     if (configuracion.validarHorarioAtencion && !this.dentroHorario(configuracion, this.fecha, this.hora)) {
       this.error.set('La fecha u hora elegidas están fuera del horario de atención.'); return;
     }
-    const productos = this.usarCarrito
-      ? this.service.cart().map(item => ({ productoId: item.producto.id, cantidad: item.cantidad }))
-      : Object.entries(this.seleccion()).map(([productoId, cantidad]) => ({ productoId, cantidad }));
+    const productos = this.productosActivos()
+      .filter(producto => this.cantidad(producto.id) > 0)
+      .map(producto => ({ productoId: producto.id, cantidad: this.cantidad(producto.id) }));
     if (!productos.length || productos.some(p => !Number.isInteger(p.cantidad) || p.cantidad <= 0)) { this.error.set('Selecciona productos con cantidades enteras mayores que cero.'); return; }
     this.guardando.set(true);
     try {

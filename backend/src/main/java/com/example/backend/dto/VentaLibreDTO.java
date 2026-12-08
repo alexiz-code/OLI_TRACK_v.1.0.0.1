@@ -14,6 +14,8 @@ public class VentaLibreDTO {
     private VentaLibreDTO() {
     }
 
+    public record ClienteElegible(String id, String nombre, Double distanciaKm) { }
+
     @Data
     public static class CrearRequest {
         @NotBlank(message = "El identificador de operación es obligatorio")
@@ -23,6 +25,8 @@ public class VentaLibreDTO {
         private String productoId;
         @Positive(message = "La cantidad debe ser mayor que cero")
         private int cantidad;
+        @Pattern(regexp = "^[^/]{1,1500}$", message = "El cliente no es válido")
+        private String clienteId;
         private String referenciaComprador;
         private MetodoPago metodoPago;
         @Valid
@@ -31,6 +35,7 @@ public class VentaLibreDTO {
 
     @Data
     public static class Response {
+        private String clienteId;
         private String id;
         private String operacionId;
         private String referenciaComprador;

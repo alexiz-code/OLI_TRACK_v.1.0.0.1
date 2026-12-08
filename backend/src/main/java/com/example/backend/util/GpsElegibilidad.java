@@ -9,11 +9,14 @@ import java.util.Date;
 public final class GpsElegibilidad {
     private GpsElegibilidad() { }
 
+    public static boolean coordenadasValidas(Ubicacion ubicacion) {
+        return ubicacion != null && ubicacion.getLatitud() != null && ubicacion.getLongitud() != null
+                && Double.isFinite(ubicacion.getLatitud()) && Double.isFinite(ubicacion.getLongitud())
+                && Math.abs(ubicacion.getLatitud()) <= 90 && Math.abs(ubicacion.getLongitud()) <= 180;
+    }
+
     public static boolean ubicacionReciente(Ubicacion ubicacion, long edadMaximaMinutos) {
-        if (ubicacion == null || ubicacion.getLatitud() == null || ubicacion.getLongitud() == null
-                || !Double.isFinite(ubicacion.getLatitud()) || !Double.isFinite(ubicacion.getLongitud())
-                || ubicacion.getLatitud() < -90 || ubicacion.getLatitud() > 90
-                || ubicacion.getLongitud() < -180 || ubicacion.getLongitud() > 180) return false;
+        if (!coordenadasValidas(ubicacion)) return false;
         Date actualizado = ubicacion.getActualizadoEn();
         if (actualizado == null || edadMaximaMinutos < 1) return false;
         long edadMs = System.currentTimeMillis() - actualizado.getTime();

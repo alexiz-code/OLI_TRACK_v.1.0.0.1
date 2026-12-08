@@ -31,6 +31,8 @@ test.beforeEach(async () => {
 
 async function login(page: Page, email: string) {
   await page.goto('/login');
+  // SSR inputs exist before Angular attaches the reactive form.
+  await page.locator('app-login:not([ngh])').waitFor();
   await page.locator('#email').fill(email);
   await page.locator('#password').fill(seed.testPassword);
   await page.locator('form button[type=submit]').click();
@@ -94,6 +96,8 @@ function closureTurnId(fecha: string, repartidorId: string, vehiculoId: string):
 async function createFiftyBagOrder(page: Page, requestedQuantity = 50) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/login');
+  // SSR inputs exist before Angular attaches the reactive form.
+  await page.locator('app-login:not([ngh])').waitFor();
   await page.locator('#email').fill(seed.users.clients[0].email);
   await page.locator('#password').fill(seed.testPassword);
   await page.locator('form button[type=submit]').click();
@@ -514,20 +518,35 @@ test('catálogo cliente no expone cantidades y reservaciones futuras quedan fuer
   await dateInput.fill(futureDate);
   await timeInput.fill('12:30');
   await page.locator('select[name="distritoReservacion"]').selectOption({ label: 'San Juan Bautista' });
+  await reservation.getByRole('spinbutton', { name: 'Cantidad para reservar de Bolsa E2E 5 kg' }).fill('0');
   await reservation.getByRole('button', { name: 'Cerrar reservaciones' }).click();
+  await expect(page.locator('aside').getByText('3', { exact: true })).toBeVisible();
   expect((await firestoreCollection(request, 'reservacionesPedido')).length).toBe(postCountBeforeOpen.length);
   await reservation.getByRole('button', { name: /Pedir por reserv/ }).click();
   await dateInput.fill(futureDate);
   await timeInput.fill('12:30');
   await page.locator('select[name="distritoReservacion"]').selectOption({ label: 'San Juan Bautista' });
-  expect(await reservation.locator('input[aria-label="Incluir Bolsa E2E 5 kg"]').count()).toBe(0);
+  const bolsaPrincipal = reservation.getByRole('spinbutton', { name: 'Cantidad para reservar de Bolsa E2E 5 kg' });
+  const segundaBolsa = reservation.getByRole('spinbutton', { name: 'Cantidad para reservar de ' + seed.cashSplitProduct.name });
+  await expect(bolsaPrincipal).toHaveValue('3');
+  await reservation.getByRole('button', { name: 'Añadir una unidad de Bolsa E2E 5 kg' }).click();
+  await segundaBolsa.fill('3');
+  await reservation.getByRole('button', { name: 'Quitar una unidad de ' + seed.cashSplitProduct.name }).click();
+  await expect(segundaBolsa).toHaveValue('2');
+  await expect(page.locator('aside').getByText('3', { exact: true })).toBeVisible();
   const scheduled = page.waitForResponse(r => r.url().includes('/api/reservaciones-pedido') && r.request().method() === 'POST');
   await reservation.getByRole('button', { name: /Guardar reserv/ }).click();
-  expect((await scheduled).ok()).toBeTruthy();
+  const scheduledResponse = await scheduled;
+  expect(scheduledResponse.ok(), await scheduledResponse.text()).toBeTruthy();
+  expect((await scheduledResponse.json()).productos).toEqual(expect.arrayContaining([
+    expect.objectContaining({ productoId: seed.product.id, cantidad: 4 }),
+    expect.objectContaining({ productoId: seed.cashSplitProduct.id, cantidad: 2 }),
+  ]));
   await expect(page.getByText('PROGRAMADA').first()).toBeVisible();
 
   for (const user of [seed.users.admin, seed.users.supervisor]) {
     const rolePage = await browser.newPage();
+    await rolePage.setViewportSize({ width: user.email === seed.users.admin.email ? 390 : 320, height: 800 });
     await login(rolePage, user.email);
     let managedReservation;
     if (user.email === seed.users.admin.email) {
@@ -544,10 +563,21 @@ test('catálogo cliente no expone cantidades y reservaciones futuras quedan fuer
     await rolePage.locator('input[name="fechaReservacion"]').fill(futureDate);
     await rolePage.locator('input[name="horaReservacion"]').fill('12:30');
     await managedReservation.locator('select[name="distritoReservacion"]').selectOption({ label: 'San Juan Bautista' });
-    await rolePage.getByLabel('Incluir Bolsa E2E 5 kg').check();
+    const principal = managedReservation.getByRole('spinbutton', { name: 'Cantidad para reservar de Bolsa E2E 5 kg' });
+    const secundaria = managedReservation.getByRole('spinbutton', { name: 'Cantidad para reservar de ' + seed.cashSplitProduct.name });
+    await principal.fill('1');
+    await secundaria.fill('3');
+    await managedReservation.getByRole('button', { name: 'Quitar una unidad de Bolsa E2E 5 kg' }).click();
+    await expect(principal).toHaveValue('0');
+    await principal.fill('2');
     const managedCreate = rolePage.waitForResponse(r => r.url().includes(`/api/reservaciones-pedido/cliente/${client.clienteId}`) && r.request().method() === 'POST');
     await managedReservation.getByRole('button', { name: /Guardar reserv/ }).click();
-    expect((await managedCreate).status()).toBe(201);
+    const managedResponse = await managedCreate;
+    expect(managedResponse.status(), await managedResponse.text()).toBe(201);
+    expect((await managedResponse.json()).productos).toEqual(expect.arrayContaining([
+      expect.objectContaining({ productoId: seed.product.id, cantidad: 2 }),
+      expect.objectContaining({ productoId: seed.cashSplitProduct.id, cantidad: 3 }),
+    ]));
     await expect(rolePage.getByText('PROGRAMADA').first()).toBeVisible();
     await rolePage.close();
   }
@@ -1054,6 +1084,8 @@ test('formularios de contraseña y vistas públicas responden en móvil y escrit
   await expectNoHorizontalPageOverflow(page);
 
   await page.goto('/login');
+  // SSR inputs exist before Angular attaches the reactive form.
+  await page.locator('app-login:not([ngh])').waitFor();
   await expect(page.locator('#email')).toBeVisible();
   await expect(page.locator('#password')).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1130,6 +1162,8 @@ test('supervisor manages catalog, kardex, automatic orders, GPS and incidence re
   await expect(page.getByText('Datos del repartidor')).toBeVisible();
   await page.getByRole('button', { name: '+ Cargar stock' }).click();
   const transferProductRow = page.getByText('Bolsa E2E 5 kg', { exact: true }).locator('../..');
+  // Wait for the managed catalog with plant stock, not the map's public catalog.
+  await expect(transferProductRow.getByRole('button', { name: '+', exact: true })).toBeEnabled();
   await transferProductRow.locator('input[type=number]').fill('3');
   await page.getByRole('button', { name: 'Confirmar carga' }).click();
   await expect(page.getByText('TRANSFERENCIA DE STOCK')).toHaveCount(0);
@@ -1826,4 +1860,243 @@ test('el scheduler activa reservaciones automáticamente al entrar en la ventana
   } finally {
     await setClock(originalClock);
   }
+});
+
+
+test('móvil: nuevo pedido conserva visible el pie y respeta los distritos activos', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 320, height: 640 });
+  const admin = await signIn(request, seed.users.admin.email);
+  const cliente = await signIn(request, seed.users.clients[0].email);
+  const headers = { authorization: 'Bearer ' + admin };
+  const ayacucho = await request.post(apiOrigin + '/zonas', {
+    headers,
+    data: { nombre: 'Zona Ayacucho móvil', distrito: 'Ayacucho', costoEnvio: 0, tiempoEstimadoMinutos: 25 },
+  });
+  expect(ayacucho.status()).toBe(201);
+  const { id: zonaAyacucho } = await ayacucho.json();
+  const persona = await apiGet(request, '/clientes/me', cliente);
+  const perfil = await request.put(apiOrigin + '/clientes/me', {
+    headers: { authorization: 'Bearer ' + cliente },
+    data: { nombreNegocio: persona.nombreNegocio, direccion: persona.direccion, distritoEntrega: 'San Juan Bautista' },
+  });
+  expect(perfil.ok(), await perfil.text()).toBeTruthy();
+  await login(page, seed.users.supervisor.email);
+  await page.getByRole('button', { name: 'Bandeja' }).click();
+  const abrir = async (nombre: string) => {
+    await page.locator('#cliente-pedido-supervisor').selectOption({ label: nombre });
+    await page.getByRole('button', { name: '+ Crear pedido' }).click();
+  };
+  const dialog = page.getByRole('dialog').filter({ hasText: 'Nuevo pedido' });
+  const distrito = dialog.getByLabel('Distrito de entrega');
+  const confirmar = dialog.getByRole('button', { name: 'Confirmar pedido' });
+  await abrir('Bodega E2E Uno');
+  await expect(distrito).toHaveValue('San Juan Bautista');
+  await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  await abrir('Bodega E2E Dos');
+  await expect(distrito).toHaveValue('Ayacucho');
+  await distrito.selectOption('San Juan Bautista');
+  const producto = dialog.locator('article').filter({ hasText: 'Bolsa E2E 5 kg' });
+  await producto.getByRole('button', { name: '+', exact: true }).click();
+  await expect(confirmar).toBeInViewport({ ratio: 1 });
+  const observaciones = dialog.getByLabel('Observaciones');
+  await observaciones.focus();
+  await page.setViewportSize({ width: 320, height: 390 });
+  await observaciones.fill('Observación escrita con viewport reducido');
+  await observaciones.scrollIntoViewIfNeeded();
+  await expect(observaciones).toBeInViewport();
+  await expect(confirmar).toBeInViewport({ ratio: 1 });
+  await observaciones.blur();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(distrito).toHaveValue('San Juan Bautista');
+  const guardado = page.waitForResponse(r => r.url().includes('/pedidos/rapido/') && r.request().method() === 'POST');
+  await confirmar.click();
+  const respuesta = await guardado;
+  expect(respuesta.ok(), await respuesta.text()).toBeTruthy();
+  expect(await respuesta.json()).toMatchObject({
+    distritoEntrega: 'San Juan Bautista', observaciones: 'Observación escrita con viewport reducido',
+  });
+
+  const zonas = await apiGet(request, '/zonas', admin);
+  const zonaSjb = zonas.find((zona: any) => zona.distrito === 'San Juan Bautista').id;
+  expect((await request.delete(apiOrigin + '/zonas/' + zonaSjb, { headers })).status()).toBe(204);
+  await abrir('Bodega E2E Uno');
+  await expect(distrito.locator('option')).toHaveCount(2);
+  await expect(distrito).toHaveValue('');
+  await expect(confirmar).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  expect((await request.patch(apiOrigin + '/zonas/' + zonaSjb + '/reactivar', { headers })).ok()).toBeTruthy();
+  expect((await request.delete(apiOrigin + '/zonas/' + zonaAyacucho, { headers })).status()).toBe(204);
+  await abrir('Bodega E2E Dos');
+  await expect(distrito.locator('option')).toHaveCount(2);
+  await expect(distrito).toHaveValue('');
+  await expect(distrito).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  expect((await request.delete(apiOrigin + '/zonas/' + zonaSjb, { headers })).status()).toBe(204);
+  await abrir('Bodega E2E Dos');
+  await expect(dialog.getByText('No hay distritos de entrega habilitados')).toBeVisible();
+  await expect(confirmar).toBeDisabled();
+});
+
+test('móvil: venta libre sugiere, permite buscar o vender sin cliente e impide duplicados', async ({ page, context, browser, request }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const conductor = seed.users.drivers[0];
+  const token = await signIn(request, conductor.email);
+  const headers = { authorization: 'Bearer ' + token };
+  const admin = await signIn(request, seed.users.admin.email);
+  const stock = async () => (await apiGet(request, '/vehiculos/' + conductor.vehiculoId + '/stock', admin))
+    .find((linea: any) => linea.productoId === seed.product.id).disponible;
+  const antes = await stock();
+  const gps = page.waitForResponse(r => r.url().endsWith('/ubicacion') && r.request().method() === 'PUT');
+  await login(page, conductor.email);
+  await gps;
+  const abrir = () => page.getByRole('button', { name: '+ Nueva venta libre' }).click();
+  const modal = page.getByRole('dialog').filter({ hasText: 'Nueva venta' });
+  const elegirProducto = () => modal.getByRole('combobox', { name: 'Producto', exact: true }).selectOption(seed.product.id);
+  const confirmar = modal.getByRole('button', { name: 'Confirmar venta' });
+  await abrir();
+  await elegirProducto();
+  await modal.getByLabel('Vender a').selectOption('registrado');
+  await expect(modal.getByText(/Cliente más cercano:.*Bodega E2E Uno.*km en línea recta/)).toBeVisible();
+  await expect(confirmar).toBeDisabled();
+  await modal.getByRole('button', { name: 'Elegir sugerencia' }).click();
+  await expect(modal.getByText('Cliente elegido: Bodega E2E Uno')).toBeVisible();
+  await modal.getByRole('searchbox', { name: 'Buscar cliente' }).fill('Bodega E2E Dos');
+  await modal.getByRole('button', { name: 'Buscar', exact: true }).click();
+  await expect(modal.getByRole('button', { name: 'Bodega E2E Uno', exact: true })).toHaveCount(0);
+  await modal.getByRole('button', { name: 'Bodega E2E Dos', exact: true }).click();
+  const primerPost = page.waitForResponse(r => r.url().endsWith('/api/ventas-libres') && r.request().method() === 'POST');
+  await confirmar.click();
+  const primera = await primerPost;
+  expect(primera.status(), await primera.text()).toBe(201);
+  const venta = await primera.json();
+  expect(venta).toMatchObject({ clienteId: seed.users.clients[1].clienteId, referenciaComprador: 'Bodega E2E Dos' });
+  const repetida = await request.post(apiOrigin + '/ventas-libres', { headers, data: primera.request().postDataJSON() });
+  expect(repetida.status()).toBe(201);
+  expect((await repetida.json()).id).toBe(venta.id);
+  expect(await stock()).toBe(antes - 1);
+
+  expect((await request.delete(apiOrigin + '/clientes/' + seed.users.clients[1].clienteId, {
+    headers: { authorization: 'Bearer ' + admin },
+  })).status()).toBe(204);
+  const prohibida = await request.post(apiOrigin + '/ventas-libres', {
+    headers, data: { ...primera.request().postDataJSON(), operacionId: 'prohibida-mobile-2026' },
+  });
+  expect(prohibida.status(), await prohibida.text()).toBe(403);
+  expect(await stock()).toBe(antes - 1);
+
+  const denegado = await browser.newContext({ baseURL: process.env.OLITRACK_WEB_ORIGIN ?? "http://127.0.0.1:4200", viewport: { width: 320, height: 640 }, permissions: [] });
+  await denegado.addInitScript(() => {
+    navigator.geolocation.getCurrentPosition = (_ok, error) => error?.({ code: 1, message: 'denied' } as GeolocationPositionError);
+    const consulta = navigator.permissions.query.bind(navigator.permissions);
+    navigator.permissions.query = descriptor => descriptor.name === 'geolocation'
+      ? Promise.resolve({ state: 'denied' } as PermissionStatus) : consulta(descriptor);
+  });
+  const sinGps = await denegado.newPage();
+  await login(sinGps, conductor.email);
+  await sinGps.getByRole('button', { name: '+ Nueva venta libre' }).click();
+  const ventaSinGps = sinGps.getByRole('dialog').filter({ hasText: 'Nueva venta' });
+  await ventaSinGps.getByLabel('Vender a').selectOption('registrado');
+  await expect(ventaSinGps.getByText('No hay una sugerencia por GPS. Puedes buscar por nombre.')).toBeVisible();
+  await expect(ventaSinGps.getByRole('button', { name: 'Bodega E2E Uno', exact: true })).toBeVisible();
+  await ventaSinGps.getByLabel('Vender a').selectOption('sinCliente');
+  await ventaSinGps.getByRole('combobox', { name: 'Producto', exact: true }).selectOption(seed.product.id);
+  const segundaRespuesta = sinGps.waitForResponse(r => r.url().endsWith('/api/ventas-libres') && r.request().method() === 'POST');
+  await ventaSinGps.getByRole('button', { name: 'Confirmar venta' }).click();
+  const segunda = await segundaRespuesta;
+  expect(segunda.status(), await segunda.text()).toBe(201);
+  expect((await segunda.json()).clienteId ?? null).toBeNull();
+  expect(await stock()).toBe(antes - 2);
+  expect(await apiGet(request, '/ventas-libres/mis-ventas', token)).toHaveLength(2);
+  const movimientos = await apiGet(request, '/inventario/producto/' + seed.product.id + '/kardex', admin);
+  expect(movimientos.filter((m: any) => m.tipoMovimiento === 'VENTA_LIBRE')).toHaveLength(2);
+  await denegado.close();
+});
+
+
+test('móvil: centrar GPS reciente, renovar GPS antiguo y conservar ruta y vista ante rechazo', async ({ page, browser, request }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 320, height: 640 });
+  const client = await signIn(request, seed.users.clients[0].email);
+  const pedido = await request.post(apiOrigin + '/pedidos', {
+    headers: { authorization: 'Bearer ' + client },
+    data: {
+      direccionEntrega: 'Destino ficticio GPS',
+      ubicacionEntrega: { latitud: -13.164, longitud: -74.218 },
+      metodoPago: 'EFECTIVO',
+      productos: [{ productoId: seed.product.id, cantidad: 2 }],
+    },
+  });
+  expect(pedido.ok(), await pedido.text()).toBeTruthy();
+  const orden = await pedido.json();
+  const driver = seed.users.drivers.find(usuario => usuario.repartidorId === orden.repartidorId)!;
+  expect(driver).toBeTruthy();
+  const medirCentro = async (vista: Page) => {
+    const mapa = vista.locator('.leaflet-container');
+    const marcador = mapa.locator('.leaflet-marker-icon').filter({ has: vista.getByText('R', { exact: true }) });
+    const [marco, gps] = await Promise.all([mapa.boundingBox(), marcador.boundingBox()]);
+    if (!marco || !gps) return Infinity;
+    return Math.hypot(marco.x + marco.width / 2 - (gps.x + gps.width / 2), marco.y + marco.height / 2 - (gps.y + gps.height));
+  };
+  const desplazar = async (vista: Page) => {
+    const mapa = vista.locator('.leaflet-container');
+    await mapa.scrollIntoViewIfNeeded();
+    const medida = (await mapa.boundingBox())!;
+    const x = medida.x + medida.width / 2, y = medida.y + medida.height / 2;
+    await vista.mouse.move(x, y);
+    await vista.mouse.down();
+    await vista.mouse.move(x + 85, y - 30, { steps: 8 });
+    await vista.mouse.up();
+  };
+  const linea = (vista: Page) => vista.locator('.leaflet-overlay-pane path').first();
+  const actualizacion = page.waitForResponse(r => r.url().endsWith('/ubicacion') && r.request().method() === 'PUT');
+  await login(page, driver.email);
+  await actualizacion;
+  await expect(linea(page)).toBeVisible();
+  await desplazar(page);
+  await expect.poll(() => medirCentro(page)).toBeGreaterThan(35);
+  await page.getByRole('button', { name: 'Centrar mi posición' }).click();
+  await expect.poll(() => medirCentro(page)).toBeLessThan(5);
+  await expect(linea(page)).toBeVisible();
+
+  const vieja = await request.patch(
+    'http://127.0.0.1:8080/v1/projects/demo-olitrack-integration/databases/(default)/documents/repartidores/'
+      + driver.repartidorId + '?updateMask.fieldPaths=ubicacionActual.actualizadoEn',
+    { headers: { authorization: 'Bearer owner' }, data: {
+      fields: { ubicacionActual: { mapValue: { fields: {
+        actualizadoEn: { timestampValue: new Date(Date.now() - 60 * 60_000).toISOString() },
+      } } } },
+    } },
+  );
+  expect(vieja.ok(), await vieja.text()).toBeTruthy();
+  const contexto = await browser.newContext({
+    baseURL: process.env.OLITRACK_WEB_ORIGIN ?? 'http://127.0.0.1:4200', viewport: { width: 390, height: 844 },
+  });
+  await contexto.addInitScript(() => {
+    Object.assign(window, { gpsPruebaDisponible: false });
+    navigator.geolocation.getCurrentPosition = (ok, error) => {
+      if (Reflect.get(window, 'gpsPruebaDisponible')) {
+        ok({ coords: { latitude: -13.1591, longitude: -74.2241 }, timestamp: Date.now() } as GeolocationPosition);
+      } else {
+        error?.({ code: 1, message: 'Permiso denegado' } as GeolocationPositionError);
+      }
+    };
+  });
+  const renovado = await contexto.newPage();
+  await login(renovado, driver.email);
+  await renovado.getByRole('button', { name: 'Centrar mi posición' }).click();
+  await expect(renovado.getByText('No se pudo obtener tu ubicación. Revisa el permiso de GPS.')).toBeVisible();
+  await desplazar(renovado);
+  const centroAntes = await medirCentro(renovado);
+  await renovado.getByRole('button', { name: 'Centrar mi posición' }).click();
+  await expect(renovado.getByText('No se pudo obtener tu ubicación. Revisa el permiso de GPS.')).toBeVisible();
+  expect(await medirCentro(renovado)).toBeCloseTo(centroAntes, 0);
+  await renovado.evaluate(() => Reflect.set(window, 'gpsPruebaDisponible', true));
+  const put = renovado.waitForResponse(r => r.url().endsWith('/ubicacion') && r.request().method() === 'PUT');
+  await renovado.getByRole('button', { name: 'Centrar mi posición' }).click();
+  expect((await put).ok()).toBeTruthy();
+  await expect.poll(() => medirCentro(renovado)).toBeLessThan(5);
+  await expect(linea(renovado)).toBeVisible();
+  await contexto.close();
 });
